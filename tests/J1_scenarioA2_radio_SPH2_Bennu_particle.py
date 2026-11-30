@@ -42,10 +42,6 @@ Units:
 - km, km/s, seconds (ET)
 """
 
-# TODO: Find other cases just poking around scenarios.
-# Maybe initialize from state spacecraft and do lead follower? Do more SPH? Do jumps? Play around with cases,
-# initial conditions, measurements etc!
-
 
 import os
 import sys

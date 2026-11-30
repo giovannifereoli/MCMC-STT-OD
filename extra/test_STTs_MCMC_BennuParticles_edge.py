@@ -10,8 +10,6 @@ import trimesh
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from scipy.optimize import least_squares
 
-# TODO: Fix the __main__ by inializing with a converged batch solution, and then running MCMC with a small spherical spread.
-
 
 def generate_stt_functions(
     mu, order, R_eq=0.246, J2=8.64e-5, Cr=1.0, A_m=1.0, P0=4.56e-6

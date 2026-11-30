@@ -2,7 +2,7 @@
 Former paper Case 3 (2026-11-27 to 2026-11-29, radar a priori), moved to extra/ when Case 3 became
 case3_bennu_popper_hierSH.py with an unbiased a priori and a too-small prior covariance (run from
 the project folder: python extra/case3_bennu_popper_hierSH_radar.py).
-Bennu popper, hierarchical SH prior: the Case 1a scenario (OSIRIS-REx tracks a
+Bennu popper, hierarchical SH prior: the Case 2a scenario (OSIRIS-REx tracks a
 radio popper on a low polar orbit about Bennu with Doppler only) with a wrong a-priori gravity
 field, a prior about it that is too tight, and the prior scales of the degree-2 SH coefficients
 learned from the data (one hyperparameter per order m). Where the data see the field (zonal
@@ -13,7 +13,7 @@ folder suffix _quick).
 
 Scenario
 Geometry, popper (DELIVERY seed 1), Doppler data (seed 123), state a priori (truth - prior draw,
-seed 42) and MCMC settings are those of case1_bennu_popper.py, Case 1a (same data). Only the
+seed 42) and MCMC settings are those of case2_bennu_popper.py, Case 2a (same data). Only the
 degree-2 field of the a priori differs:
 
 - A-priori field: the degree-2 field of the constant-density radar shape model of Bennu
@@ -30,7 +30,7 @@ three groups (15 parameters).
 
 The hierarchical model
     p(x0, s | y) ∝ p(y | x0) p(r0, v0, GM) prod_j N(C_j; C_ap,j, sigma_g(j)^2) prod_g p(s_g)
-- p(r0, v0, GM): the Gaussian priors of Case 1 (0.1 km, 2 cm/s, 5 %), about the state a priori.
+- p(r0, v0, GM): the Gaussian priors of Case 2 (0.1 km, 2 cm/s, 5 %), about the state a priori.
 - groups by SH order: zonal {C20}, tesseral {C21, S21}, sectoral {C22, S22} (why order m and
   not Kaula's rule or one non-zonal group: case3_bennu_particle_hierSH.py, the particle
   version of this case);
@@ -43,14 +43,14 @@ The hierarchical model
   (tesseral: blind data; sectoral: J22 known to ~5 %, the prior scale a few 1e-4 at most) is
   sampled non-centred, w = (C - C_ap) / sigma_g ~ N(0, 1), which removes Neal's funnel between
   C and sigma_g in the prior-dominated regime (Papaspiliopoulos et al. 2007).
-- r0, v0 (and GM) in the symmetry chart of Case 1 (SymmetryChart): the STM surrogate on the
+- r0, v0 (and GM) in the symmetry chart of Case 2 (SymmetryChart): the STM surrogate on the
   slice through ref2, rotated back by delta. The SH coordinates are absolute (body frame); the
   chart's slice SH deviation is R(-delta) C - C_ref2 (HierCoordinates.theta).
 
 Pipeline
-  1) SPICE OREx states, truth popper, Doppler (as Case 1a).
-  2) A priori: state as Case 1a, SH field = radar constant-density field (x0_ref[7:12]).
-  3) Stage 1: loose batch SRIF on growing arcs (as Case 1a; C20 50 % of |C20_ap|, C2m 3e-3)
+  1) SPICE OREx states, truth popper, Doppler (as Case 2a).
+  2) A priori: state as Case 2a, SH field = radar constant-density field (x0_ref[7:12]).
+  3) Stage 1: loose batch SRIF on growing arcs (as Case 2a; C20 50 % of |C20_ap|, C2m 3e-3)
      -> x0_ref1, cov1 (carries the data information).
   4) Fixed-prior SRIF: the conventional answer, the hierarchical model at s = ln sigma_0
      (prior 1 % about the radar field), Gauss-Newton from ref1 on the full arc -> x_fix,
@@ -98,7 +98,7 @@ sys.path.insert(0, str(ROOT))
 
 import MCMCPlots
 from BatchLSQ import BatchLSQ
-from case1_bennu_popper import curvature_metric, load_orex_kernels, spice_states
+from case2_bennu_popper import curvature_metric, load_orex_kernels, spice_states
 from extra.scenario_ISL_SH2 import (
     Degree2Gravity,
     MCMCModelChart,
@@ -117,7 +117,7 @@ from extra.scenario_ISL_SH2 import (
 from get_CS_unnormalized import bennu_10_10, bennu_spin_spice
 from STTPropagationND import STTPropagatorND
 
-MCMCPlots.SHOW_FIGS = False  # long unattended runs: save the PDFs only (case1 import sets True)
+MCMCPlots.SHOW_FIGS = False  # long unattended runs: save the PDFs only (case2 import sets True)
 
 SH_NAMES = ["C20", "C21", "S21", "C22", "S22"]
 GROUP_NAMES = ["zonal", "tesseral", "sectoral"]
@@ -452,7 +452,7 @@ if __name__ == "__main__":
     # --------------------------
     # Settings
     # --------------------------
-    STT_ORDER = 1  # surrogate order: 1 = STMs only (as Case 1a), 2 = second-order STTs (folder + _stt2)
+    STT_ORDER = 1  # surrogate order: 1 = STMs only (as Case 2a), 2 = second-order STTs (folder + _stt2)
     BATCH_SOLVER = "srif"
     # Saved chain: every run writes chain.npz into its results folder. Set LOAD_CHAIN to such a
     # file to skip the sampling and redo the diagnostics and figures from it.
@@ -461,7 +461,7 @@ if __name__ == "__main__":
     SHOW_MAP = True
     SHOW_BATCH_MEAN = True
 
-    # SPICE (as Case 1)
+    # SPICE (as Case 2)
     KERNEL_ROOT = ROOT / "data" / "kernels"
     SC_NAME = "OSIRIS-REX"
     CENTER = "BENNU"
@@ -475,7 +475,7 @@ if __name__ == "__main__":
     cs_true = np.array([C_unn[2, 0], C_unn[2, 1], S_unn[2, 1], C_unn[2, 2], S_unn[2, 2]])
     SH_APRIORI_SHAPE = ROOT / "data" / "shape_models" / "BennuRadar.obj"
 
-    # Popper and release error (as Case 1)
+    # Popper and release error (as Case 2)
     ORBIT_RADIUS = 0.4
     ORBIT_INC_DEG = 90.0
     ORBIT_U0_DEG = 0.0
@@ -486,14 +486,14 @@ if __name__ == "__main__":
     DELIVERY_R_MIN = 1.05 * R_ref
     DELIVERY_R_MAX = 2.0
 
-    # Tracking (as Case 1)
+    # Tracking (as Case 2)
     ARC_HOURS = 24.0
     DT_OBS_MIN = 10.0
     USE_RANGE = False
     sigma_range = 1e-3
     sigma_range_rate = 1e-7
 
-    # Loose priors of Stage 1 (as Case 1a; C20 relative to the a-priori C20)
+    # Loose priors of Stage 1 (as Case 2a; C20 relative to the a-priori C20)
     sig_prior_r = 0.1
     sig_prior_v = 2e-5
     sig_prior_gm = 0.05 * GM_true
@@ -584,7 +584,7 @@ if __name__ == "__main__":
             print(f"[Figure] {label} skipped: {type(err).__name__}: {err}")
 
     # --------------------------
-    # SPICE, dynamics, OREx (as Case 1)
+    # SPICE, dynamics, OREx (as Case 2)
     # --------------------------
     print("\n[SPICE] Loading kernels...")
     load_orex_kernels(KERNEL_ROOT)
@@ -618,7 +618,7 @@ if __name__ == "__main__":
     az_mean = np.arctan2(np.mean(np.sin(az_o)), np.mean(np.cos(az_o)))
 
     # --------------------------
-    # Truth popper (release error as Case 1a), data
+    # Truth popper (release error as Case 2a), data
     # --------------------------
     u0_orb = np.deg2rad(ORBIT_U0_DEG)
     Q_orb = _Rz_act(az_mean) @ _Rx_act(np.deg2rad(ORBIT_INC_DEG))
@@ -651,7 +651,7 @@ if __name__ == "__main__":
     else:
         raise RuntimeError("[Delivery] no surviving release in 100 draws")
     x0_true = x_try
-    print(f"[Delivery] seed {DELIVERY_SEED}: draw {n_draw} survives {DELIVERY_CHECK_HOURS:g} h (as Case 1a)")
+    print(f"[Delivery] seed {DELIVERY_SEED}: draw {n_draw} survives {DELIVERY_CHECK_HOURS:g} h (as Case 2a)")
 
     x_true = prop1.propagate_state_only(x0_true, tau, show_progress=False, **ivp).y[:12].T
     vis_mask = occultation_mask(orex_state[:, :3], x_true[:, :3], R_ref)
@@ -676,7 +676,7 @@ if __name__ == "__main__":
         return np.sum(isl_residuals(traj, orex_state, y_obs, sigma, obs_weights) ** 2, axis=-1)
 
     # --------------------------
-    # A priori: state as Case 1a, SH = constant-density radar field
+    # A priori: state as Case 2a, SH = constant-density radar field
     # --------------------------
     cs_ap = deg2_from_inertia(trimesh.load(SH_APRIORI_SHAPE, force="mesh"), R_ref)
     prior_sigma = np.array(
@@ -734,7 +734,7 @@ if __name__ == "__main__":
         )
 
     # --------------------------
-    # Stage 1: loose batch SRIF on growing arcs (as Case 1a)
+    # Stage 1: loose batch SRIF on growing arcs (as Case 2a)
     # --------------------------
     print(f"\n[Stage 1] Loose batch {BATCH_SOLVER.upper()} on growing arcs...")
     x0_ref1 = x0_ref.copy()
@@ -907,7 +907,7 @@ if __name__ == "__main__":
 
     # Walker start: d* = [0 (ref2), s*], cov_d = [[cov2 + M Sigma_s M^T, M Sigma_s], [., Sigma_s]]
     # (M: linear-Gaussian sensitivity of the mean to s), mapped to u (at dx = 0 the chart map is
-    # its linearization, as the whitening of Case 1)
+    # its linearization, as the whitening of Case 2)
     cov_d = np.zeros((15, 15))
     cov_d[:12, :12] = cov2 + M_s @ Sigma_s @ M_s.T
     cov_d[:12, 12:] = M_s @ Sigma_s

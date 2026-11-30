@@ -1,9 +1,6 @@
 %% HMC-BASED ORBIT DETERMINATION USING RANGE/RANGE-RATE MEASUREMENTS
 clear; clc; close all;
 
-% TODO: go line by line and check code.
-% TODO: improve code (put sigmas explicitally, GSs, etc)
-
 % NOTE: stms works!
 
 %% Constants

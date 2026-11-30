@@ -1,5 +1,5 @@
 """
-Paper Case 3 (Bennu popper, prior covariance too small): the Case 1a scenario (OSIRIS-REx tracks
+Paper Case 3 (Bennu popper, prior covariance too small): the Case 2a scenario (OSIRIS-REx tracks
 a radio popper on a low polar orbit about Bennu with Doppler only) with an a-priori degree-2
 field that is right on average, but assumed ten times more precise than it is. The prior
 sigma of the SH coefficients is a hyperparameter learned from the data: the sampler answers
@@ -10,7 +10,7 @@ suffix _quick).
 
 Scenario
 Geometry, popper (DELIVERY seed 1), Doppler data (seed 123), state a priori (truth - prior draw,
-seed 42) and MCMC settings are those of case1_bennu_popper.py, Case 1a (same data). Only the
+seed 42) and MCMC settings are those of case2_bennu_popper.py, Case 2a (same data). Only the
 degree-2 prior differs:
 
 - A-priori field: truth + an error drawn from the true prior covariance,
@@ -33,7 +33,7 @@ prior scale of the five coefficients (13 parameters).
 
 The hierarchical model
     p(x0, s | y) ∝ p(y | x0) p(r0, v0, GM) prod_j N(C_j; C_ap,j, sigma_SH^2) p(s)
-- p(r0, v0, GM): the Gaussian priors of Case 1 (0.1 km, 2 cm/s, 5 %), about the state a priori.
+- p(r0, v0, GM): the Gaussian priors of Case 2 (0.1 km, 2 cm/s, 5 %), about the state a priori.
 - one scale for the five degree-2 coefficients (P = sigma_SH^2 I_5, the fixed covariance
   scaled by (sigma_SH / sigma_fix)^2); GROUP_OF also takes several groups.
 - hyperprior s ~ N(ln sigma_fix, HYPER_SCALE^2), HYPER_SCALE = 1.5 (a factor 4.5 at 1 sigma):
@@ -43,14 +43,14 @@ The hierarchical model
   (C20, S22: posterior sd ~0.9 sigma_SH) is sampled non-centred, w = (C - C_ap) / sigma_SH
   ~ N(0, 1), which removes Neal's funnel between C and sigma_SH in the prior-dominated regime
   (Papaspiliopoulos et al. 2007).
-- r0, v0 (and GM) in the symmetry chart of Case 1 (SymmetryChart): the STM surrogate on the
+- r0, v0 (and GM) in the symmetry chart of Case 2 (SymmetryChart): the STM surrogate on the
   slice through ref2, rotated back by delta. The SH coordinates are absolute (body frame); the
   chart's slice SH deviation is R(-delta) C - C_ref2 (HierCoordinates.theta).
 
 Pipeline
-  1) SPICE OREx states, truth popper, Doppler (as Case 1a).
-  2) A priori: state as Case 1a, SH field = truth + draw (x0_ref[7:12]).
-  3) Stage 1: loose batch SRIF on growing arcs (as Case 1a; C20 50 % of |C20_ap|, C2m 3e-3)
+  1) SPICE OREx states, truth popper, Doppler (as Case 2a).
+  2) A priori: state as Case 2a, SH field = truth + draw (x0_ref[7:12]).
+  3) Stage 1: loose batch SRIF on growing arcs (as Case 2a; C20 50 % of |C20_ap|, C2m 3e-3)
      -> x0_ref1, cov1 (carries the data information).
   4) Fixed-prior SRIF: the conventional answer, the hierarchical model at s = ln sigma_fix,
      Gauss-Newton from ref1 on the full arc -> x_fix, cov_fix; data chi2 and
@@ -92,7 +92,7 @@ from scipy.stats import norm
 
 import MCMCPlots
 from BatchLSQ import BatchLSQ
-from case1_bennu_popper import curvature_metric, load_orex_kernels, spice_states
+from case2_bennu_popper import curvature_metric, load_orex_kernels, spice_states
 from extra.scenario_ISL_SH2 import (
     Degree2Gravity,
     MCMCModelChart,
@@ -111,7 +111,7 @@ from extra.scenario_ISL_SH2 import (
 from get_CS_unnormalized import bennu_10_10, bennu_spin_spice
 from STTPropagationND import STTPropagatorND
 
-MCMCPlots.SHOW_FIGS = False  # long unattended runs: save the PDFs only (case1 import sets True)
+MCMCPlots.SHOW_FIGS = False  # long unattended runs: save the PDFs only (case2 import sets True)
 
 SH_NAMES = ["C20", "C21", "S21", "C22", "S22"]
 GROUP_NAMES = ["degree 2"]
@@ -366,6 +366,26 @@ class LinearGaussianHyper:
         cov_y = D[:, None] * Binv * D[None, :]
         return self.sd * y, cov_y * np.outer(self.sd, self.sd)
 
+    def conditional_many(self, S):
+        """
+        conditional at each row of S.
+
+        Parameters
+        ----------
+        S : array_like, shape (n, n_groups)
+
+        Returns
+        -------
+        mean : ndarray, shape (n, 12)
+        cov : ndarray, shape (n, 12, 12)
+            Deviations about x_ref1.
+        """
+        D, B = self._parts(np.atleast_2d(S))
+        Binv = np.linalg.inv(B)
+        y = self.mu + D * np.einsum("nij,nj->ni", Binv, D * self.r)
+        cov_y = D[:, :, None] * Binv * D[:, None, :]
+        return self.sd * y, cov_y * np.outer(self.sd, self.sd)
+
     def grid(self, n=97, span=(-5.0, 11.0)):
         """
         log p(s | y) on a grid of n points per group over hyper_loc + hyper_scale * span.
@@ -411,7 +431,7 @@ if __name__ == "__main__":
     # --------------------------
     # Settings
     # --------------------------
-    STT_ORDER = 1  # surrogate order: 1 = STMs only (as Case 1a), 2 = second-order STTs (folder + _stt2)
+    STT_ORDER = 1  # surrogate order: 1 = STMs only (as Case 2a), 2 = second-order STTs (folder + _stt2)
     BATCH_SOLVER = "srif"
     # Saved chain: every run writes chain.npz into its results folder. Set LOAD_CHAIN to such a
     # file to skip the sampling and redo the diagnostics and figures from it.
@@ -420,7 +440,7 @@ if __name__ == "__main__":
     SHOW_MAP = True
     SHOW_BATCH_MEAN = True
 
-    # SPICE (as Case 1)
+    # SPICE (as Case 2)
     KERNEL_ROOT = HERE / "data" / "kernels"
     SC_NAME = "OSIRIS-REX"
     CENTER = "BENNU"
@@ -436,7 +456,7 @@ if __name__ == "__main__":
     SH_SIGMA_FACTOR = 10.0  # fixed prior sd = SH_SIGMA_TRUE / SH_SIGMA_FACTOR (too small)
     SH_APRIORI_SEED = 33  # seed 1 (results in extra/): GM 2.9 sigma off; see the docstring
 
-    # Popper and release error (as Case 1)
+    # Popper and release error (as Case 2)
     ORBIT_RADIUS = 0.4
     ORBIT_INC_DEG = 90.0
     ORBIT_U0_DEG = 0.0
@@ -447,14 +467,14 @@ if __name__ == "__main__":
     DELIVERY_R_MIN = 1.05 * R_ref
     DELIVERY_R_MAX = 2.0
 
-    # Tracking (as Case 1)
+    # Tracking (as Case 2)
     ARC_HOURS = 24.0
     DT_OBS_MIN = 10.0
     USE_RANGE = False
     sigma_range = 1e-3
     sigma_range_rate = 1e-7
 
-    # Loose priors of Stage 1 (as Case 1a; C20 relative to the a-priori C20)
+    # Loose priors of Stage 1 (as Case 2a; C20 relative to the a-priori C20)
     sig_prior_r = 0.1
     sig_prior_v = 2e-5
     sig_prior_gm = 0.05 * GM_true
@@ -545,7 +565,7 @@ if __name__ == "__main__":
             print(f"[Figure] {label} skipped: {type(err).__name__}: {err}")
 
     # --------------------------
-    # SPICE, dynamics, OREx (as Case 1)
+    # SPICE, dynamics, OREx (as Case 2)
     # --------------------------
     print("\n[SPICE] Loading kernels...")
     load_orex_kernels(KERNEL_ROOT)
@@ -579,7 +599,7 @@ if __name__ == "__main__":
     az_mean = np.arctan2(np.mean(np.sin(az_o)), np.mean(np.cos(az_o)))
 
     # --------------------------
-    # Truth popper (release error as Case 1a), data
+    # Truth popper (release error as Case 2a), data
     # --------------------------
     u0_orb = np.deg2rad(ORBIT_U0_DEG)
     Q_orb = _Rz_act(az_mean) @ _Rx_act(np.deg2rad(ORBIT_INC_DEG))
@@ -612,7 +632,7 @@ if __name__ == "__main__":
     else:
         raise RuntimeError("[Delivery] no surviving release in 100 draws")
     x0_true = x_try
-    print(f"[Delivery] seed {DELIVERY_SEED}: draw {n_draw} survives {DELIVERY_CHECK_HOURS:g} h (as Case 1a)")
+    print(f"[Delivery] seed {DELIVERY_SEED}: draw {n_draw} survives {DELIVERY_CHECK_HOURS:g} h (as Case 2a)")
 
     x_true = prop1.propagate_state_only(x0_true, tau, show_progress=False, **ivp).y[:12].T
     vis_mask = occultation_mask(orex_state[:, :3], x_true[:, :3], R_ref)
@@ -637,7 +657,7 @@ if __name__ == "__main__":
         return np.sum(isl_residuals(traj, orex_state, y_obs, sigma, obs_weights) ** 2, axis=-1)
 
     # --------------------------
-    # A priori: state as Case 1a, SH = truth + a draw from the true prior covariance
+    # A priori: state as Case 2a, SH = truth + a draw from the true prior covariance
     # --------------------------
     cs_ap = cs_true + SH_SIGMA_TRUE * np.random.default_rng(SH_APRIORI_SEED).standard_normal(5)
     prior_sigma = np.array(
@@ -702,7 +722,7 @@ if __name__ == "__main__":
         )
 
     # --------------------------
-    # Stage 1: loose batch SRIF on growing arcs (as Case 1a)
+    # Stage 1: loose batch SRIF on growing arcs (as Case 2a)
     # --------------------------
     print(f"\n[Stage 1] Loose batch {BATCH_SOLVER.upper()} on growing arcs...")
     x0_ref1 = x0_ref.copy()
@@ -876,7 +896,7 @@ if __name__ == "__main__":
     # Learned-prior SRIF with the uncertainty of s (linear-Gaussian joint posterior) and walker
     # start: d* = [0 (ref2), s*], cov_d = [[cov2 + M Sigma_s M^T, M Sigma_s], [., Sigma_s]] (M:
     # linear-Gaussian sensitivity of the mean to s), mapped to u (at dx = 0 the chart map is its
-    # linearization, as the whitening of Case 1)
+    # linearization, as the whitening of Case 2)
     nd = 12 + n_groups
     cov_d = np.zeros((nd, nd))
     cov_d[:12, :12] = cov2 + M_s @ Sigma_s @ M_s.T

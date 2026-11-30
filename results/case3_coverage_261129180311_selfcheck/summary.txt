@@ -1,0 +1,57 @@
+Case 3 coverage study (linear-Gaussian), 2000 realizations; data information from results/case3_bennu_popper_hierSH_261129151236/chain.npz
+Seeds: realization i draws noise, state a priori and SH a priori from default_rng(300000 + i)
+SELF-CHECK: sigma_SH of each realization drawn from the hyperprior (nominal coverage expected)
+
+Coverage of the central 68 % intervals (95 % binomial interval):
+                        fixed-prior SRIF        hierarchical posterior
+   x0                61.6 % [59.5, 63.8]           67.0 % [64.9, 69.1]
+   y0                61.8 % [59.6, 63.9]           67.7 % [65.6, 69.7]
+   z0                61.9 % [59.7, 64.0]           67.0 % [64.9, 69.1]
+   vx0               57.4 % [55.2, 59.6]           65.7 % [63.6, 67.8]
+   vy0               57.3 % [55.1, 59.5]           66.4 % [64.3, 68.5]
+   vz0               57.9 % [55.7, 60.1]           66.2 % [64.1, 68.3]
+   GM                56.0 % [53.8, 58.2]           65.8 % [63.6, 67.8]
+   C20               60.4 % [58.2, 62.5]           67.2 % [65.1, 69.3]
+   C21               59.1 % [57.0, 61.3]           66.3 % [64.2, 68.4]
+   S21               59.2 % [57.1, 61.4]           67.2 % [65.1, 69.3]
+   C22               61.0 % [58.9, 63.2]           66.6 % [64.5, 68.7]
+   S22               61.7 % [59.5, 63.8]           66.3 % [64.2, 68.4]
+   12-D              49.9 % [47.7, 52.1]           65.6 % [63.5, 67.7]
+   sigma_SH                            -           68.7 % [66.6, 70.7]
+   mean over the 12: fixed 59.6 %, hierarchical 66.6 %
+
+Coverage of the central 95 % intervals (95 % binomial interval):
+                        fixed-prior SRIF        hierarchical posterior
+   x0                74.8 % [72.9, 76.7]           94.7 % [93.6, 95.6]
+   y0                75.0 % [73.1, 76.9]           94.5 % [93.5, 95.5]
+   z0                74.8 % [72.9, 76.7]           94.7 % [93.6, 95.6]
+   vx0               76.8 % [74.9, 78.7]           95.0 % [94.0, 95.9]
+   vy0               76.8 % [74.9, 78.7]           94.8 % [93.7, 95.7]
+   vz0               76.5 % [74.6, 78.3]           94.8 % [93.7, 95.7]
+   GM                82.2 % [80.5, 83.9]           95.1 % [94.1, 96.0]
+   C20               74.3 % [72.3, 76.2]           94.8 % [93.8, 95.8]
+   C21               76.2 % [74.2, 78.0]           94.4 % [93.3, 95.4]
+   S21               76.8 % [74.9, 78.7]           95.1 % [94.1, 96.0]
+   C22               75.0 % [73.0, 76.8]           94.6 % [93.5, 95.5]
+   S22               74.8 % [72.8, 76.7]           94.5 % [93.5, 95.5]
+   12-D              64.4 % [62.3, 66.5]           94.7 % [93.6, 95.6]
+   sigma_SH                            -           95.5 % [94.5, 96.4]
+   mean over the 12: fixed 76.2 %, hierarchical 94.8 %
+
+Chi2 test of the fixed-prior SRIF (dof 89; chi2_red thresholds 1.259 at 5 %, 1.381 at 1 %):
+   fixed-prior SRIF   chi2_red median 1.073; rejected at 5 %  19.6 %, at 1 %  11.2 %
+   hierarchical mean  chi2_red median 1.033; rejected at 5 %   9.0 %, at 1 %   2.5 %
+   loose SRIF         chi2_red median 1.001; rejected at 5 %   6.0 %, at 1 %   1.7 %
+   fixed-prior SRIF passes the 5 % test but its 95 % intervals miss the truth in at least one parameter: 33.1 % of the realizations
+
+Errors (median, 90 %): |r0 - r0_true| [m]: fixed 1.9, 17.0; hierarchical mean 2.0, 15.6
+   RMS SH error / SH_SIGMA_TRUE: a priori 0.10, fixed 0.09, hierarchical mean 0.09
+   hyperposterior median of sigma_SH / true sigma_SH: median 0.96, 5-95 % 0.23-6.51
+   hyperposterior grid edge mass: max 7.7e-11
+
+Paper realization (z = Phi^-1(PIT), truth offset in posterior sigmas):
+   fixed       x0:-15.1 y0:-14.5 z0:-14.7 vx0:-2.5 vy0:-3.1 vz0:-3.1 GM:-1.6 C20:-4.0 C21:+6.3 S21:-4.1 C22:+0.2 S22:+8.2
+   hierarchical x0:-1.6  y0:-1.5  z0:-1.5  vx0:+1.3  vy0:+1.1  vz0:+1.2  GM:+1.0  C20:-0.1  C21:+0.5  S21:+1.8  C22:+1.7  S22:+1.6
+   joint level: fixed 1.0000, hierarchical 1.000; sigma_SH PIT 0.765
+   hierarchical max |z| 1.76; realizations with max |z| below it: 68.3 %, below 2: 79.6 %
+   fixed-prior data chi2_red (linear) 1.248 (Case 3 exact 1.22); realizations with a larger one: 20.4 %

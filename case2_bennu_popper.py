@@ -1,13 +1,13 @@
 """
-Paper Case 1 (Bennu popper): OSIRIS-REx (SPICE trajectory, as in Case 2) tracks a radio popper
+Paper Case 2 (Bennu popper): OSIRIS-REx (SPICE trajectory, as in Case 1) tracks a radio popper
 on a low polar orbit about Bennu with Doppler only, built so that the degree-2 gravity
 posterior is both informed by the data and non-Gaussian (a crescent in C22-S22).
 
 Paper cases (CASE in the settings)
-- "1a": Gaussian priors on C20, C21, S21, C22, S22 + posterior split (GMM) and STM propagation
-  past the arc (step 7). Results in results/case1a_bennu_popper_<stamp>/.
-- "1b": uniform (box) priors on C20, C21, S21, C22, S22 (SH_PRIOR = "uniform"), no GMM
-  propagation. Results in results/case1b_bennu_popper_uniform_<stamp>/.
+- "2a": Gaussian priors on C20, C21, S21, C22, S22 + posterior split (GMM) and STM propagation
+  past the arc (step 7). Results in results/case2a_bennu_popper_<stamp>/.
+- "2b": uniform (box) priors on C20, C21, S21, C22, S22 (SH_PRIOR = "uniform"), no GMM
+  propagation. Results in results/case2b_bennu_popper_uniform_<stamp>/.
 
 Geometry
 - Bennu: unnormalized degree-2 field of get_CS_unnormalized.bennu_10_10 (R_ref = 0.290 km),
@@ -53,7 +53,7 @@ Sampling (as scenario_ISL_SH2.py)
   N_EXACT_CHECK posterior samples) reports the importance-sampling ESS of the surrogate.
 - STT_ORDER = 1 (default): the Stage-2 surrogate uses the STMs only; 2 adds the second-order
   STT (results folder suffix _stt2). Stage 1 does not depend on it.
-- SH_PRIOR = "uniform" (CASE = "1b") replaces the Gaussian priors of C20, C21, S21, C22, S22 by
+- SH_PRIOR = "uniform" (CASE = "2b") replaces the Gaussian priors of C20, C21, S21, C22, S22 by
   boxes x0_ref +- UNIFORM_HALF_WIDTH prior sigmas (GM, r0, v0 stay Gaussian; results folder
   suffix _uniform). Stage 1 only needs a reference point: it uses Gaussians with the mean and sd
   of the boxes; the MCMC samples the box prior itself.
@@ -71,7 +71,7 @@ Pipeline
      degree-2 pairs, figures: geometry, residuals, traces, autocorrelation, corners
      (deviations, RTN, absolute C/S, derived C20 / J22 / lambda22 / phi0, each with and without
      the prior).
-  7) Case 1a only (GMM_PROPAGATION): posterior split (GMM) + per-component STM propagation to
+  7) Case 2a only (GMM_PROPAGATION): posterior split (GMM) + per-component STM propagation to
      gmm_target_hours (past the arc), checked against an exact Monte Carlo of posterior samples
      (gmm_prediction, the GMM block of extra_ryugu_probe.py): fig_gmm_stm_propagation (+ _rtn),
      fig_gmm_prediction_history.
@@ -176,8 +176,8 @@ if __name__ == "__main__":
     # --------------------------
     # Settings
     # --------------------------
-    # Paper case: "1a" = Gaussian SH priors + GMM propagation, "1b" = uniform SH priors (no GMM)
-    CASE = "1a"
+    # Paper case: "2a" = Gaussian SH priors + GMM propagation, "2b" = uniform SH priors (no GMM)
+    CASE = "2a"
     STT_ORDER = 1  # surrogate order: 1 = STMs only, 2 = second-order STTs (on the slice; folder + _stt2)
     USE_SYMMETRY_CHART = True  # False: sample dx with the plain STT (fails along the crescent)
     # Stage-1 batch solver: "srif" (square-root information filter, Householder) or "ud"
@@ -185,19 +185,19 @@ if __name__ == "__main__":
     # "_ud" to the results folder.
     BATCH_SOLVER = "srif"
     # "uniform": boxes on C20, C21, S21, C22, S22 (folder + _uniform); set by CASE
-    SH_PRIOR = "uniform" if CASE == "1b" else "gaussian"
+    SH_PRIOR = "uniform" if CASE == "2b" else "gaussian"
     UNIFORM_HALF_WIDTH = 3.0  # box half-width in prior sigmas, centered on the a priori x0_ref
     # Saved chain: every run writes chain.npz into its results folder. Set LOAD_CHAIN to such
     # a file to skip the sampling and redo the diagnostics and figures from it (set CASE to the
     # case of that run).
-    LOAD_CHAIN = None  # e.g. "results/case1a_bennu_popper_<stamp>/chain.npz"
+    LOAD_CHAIN = None  # e.g. "results/case2a_bennu_popper_<stamp>/chain.npz"
     CORNER_RTN = True
     # Mark the posterior mode (MCMCModel.find_map, an optimum, not the best sample) and the
     # batch estimate ref1 on every corner plot.
     SHOW_MAP = True
     SHOW_BATCH_MEAN = True
 
-    # SPICE (as Case 2)
+    # SPICE (as Case 1)
     KERNEL_ROOT = HERE / "data" / "kernels"
     SC_NAME = "OSIRIS-REX"
     CENTER = "BENNU"
@@ -267,8 +267,8 @@ if __name__ == "__main__":
     STRANDED_DLOGP = 100.0  # walkers this far below the ensemble median are left out of tau
     N_EXACT_CHECK = 1000  # posterior samples propagated exactly (importance check)
 
-    # Posterior split (GMM) + STM propagation past the arc (as extra_ryugu_probe.py); Case 1a
-    GMM_PROPAGATION = CASE == "1a"
+    # Posterior split (GMM) + STM propagation past the arc (as extra_ryugu_probe.py); Case 2a
+    GMM_PROPAGATION = CASE == "2a"
     gmm_target_hours = 48.0  # [h since utc0]; the arc ends at ARC_HOURS
     # K = 8 (as the Ryugu probe) puts part of the crescent's sag into the mean-motion direction:
     # ~2.5x the Monte Carlo spread at 48 h. K = 32 matches it (45 vs 48 m at 48 h), ~40 s.
@@ -315,7 +315,7 @@ if __name__ == "__main__":
         fallback_dir=Path.home() / "bennu_figures_fallback",
     )
     # Folder name: case<CASE>_bennu_popper(_uniform)_YYMMDDHHMMSS, e.g.
-    # results/case1a_bennu_popper_261122133644 (+ _circular without the release error,
+    # results/case2a_bennu_popper_261122133644 (+ _circular without the release error,
     # + _stt<order> with STT_ORDER > 1, + _plain without the symmetry chart, + _ud with the
     # U-D batch)
     fig_dir = MCMCPlots.set_figure_dir(

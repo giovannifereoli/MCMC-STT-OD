@@ -1,4 +1,4 @@
-Case 2 seed Monte Carlo: 2000 realizations, noise seeds 100000-101999, reference seeds 200000-201999; geometry, priors and batch settings of case2b_bennu_particle_stmbank_261126101730
+Case 1 seed Monte Carlo: 2000 realizations, noise seeds 100000-101999, reference seeds 200000-201999; geometry, priors and batch settings of case1b_bennu_particle_stmbank_261126101730
 (h0 = launch height along the pole relative to the truth; J = -2 ln p; best fit = lowest minimum; a second minimum counts when its barrier is >= 0.5; +- = 95 % binomial interval; median wall time 5.3 s per realization on one core)
 
 Cost profile along h0
@@ -10,7 +10,7 @@ Cost profile along h0
   the truth's lobe holds the best fit                            95.5 % +-  0.9  (1910/2000)
       given two minima                                           62.7 % +-  8.0  (89/142)
 
-Batch (SRIF, full rank, step halving, max_iter 30, as Case 2)
+Batch (SRIF, full rank, step halving, max_iter 30, as Case 1)
   converged at the best fit                                      87.8 % +-  1.4  (1755/2000)
   converged at another minimum (the wrong one)                    5.1 % +-  1.0  (102/2000)
       farther from the truth than the best fit (as the paper)     1.8 % +-  0.6  (36/2000)

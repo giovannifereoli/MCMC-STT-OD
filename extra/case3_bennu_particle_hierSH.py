@@ -1,14 +1,14 @@
 """
 Former paper Case 3, moved to extra/ on 2026-11-29 (run from the project folder: python
 extra/case3_bennu_particle_hierSH.py).
-Bennu particle, hierarchical SH prior: the Case 2a scenario (the "mirror" design of
-case2_bennu_particle.py, second-order STT likelihood) with the prior scales of the degree-2 SH
+Bennu particle, hierarchical SH prior: the Case 1a scenario (the "mirror" design of
+case1_bennu_particle.py, second-order STT likelihood) with the prior scales of the degree-2 SH
 coefficients learned from the data (one hyperparameter per order m).
 Results in extra/results/case3_bennu_particle_hierSH_<stamp>/; with --valley the walkers move in
-the valley-straightening coordinates of case2_bennu_particle.py --valley (same posterior), results
+the valley-straightening coordinates of case1_bennu_particle.py --valley (same posterior), results
 in extra/results/case3_bennu_particle_hierSH_<stamp>_valley/.
 
-The geometry, data, reference, priors, batch and Stage 2 STTs are those of Case 2a: epoch
+The geometry, data, reference, priors, batch and Stage 2 STTs are those of Case 1a: epoch
 2019-04-29T18:35:00 (+90 min, 22 images, the spacecraft along the south pole axis), launch from
 lat 3 / lon -60.76 deg (IAU_BENNU) at 160 mm/s (azimuth 188 deg, elevation 12 deg), reference
 seed 239, noise seed 395, full-rank SRIF batch with step halving (it converges to the shallow
@@ -665,7 +665,7 @@ if __name__ == "__main__":
         "--valley",
         action="store_true",
         help="walkers in valley-straightening coordinates (MCMCModel.setup_valley_map along the "
-        "batch's least-determined position direction, as case2_bennu_particle.py --valley; same "
+        "batch's least-determined position direction, as case1_bennu_particle.py --valley; same "
         "posterior); adds _valley to the results folder",
     )
     args = ap.parse_args()
@@ -680,7 +680,7 @@ if __name__ == "__main__":
     FRAME_I = "J2000"
     ABCORR = "NONE"
 
-    # Observation window (must be covered by SPK): Case 2, the spacecraft 4.1-4.3 km from
+    # Observation window (must be covered by SPK): Case 1, the spacecraft 4.1-4.3 km from
     # Bennu, within 2.5 deg of the south pole axis, looking along the spin axis
     utc0 = "2019-04-29T18:35:00"
     utc1 = "2019-04-29T20:05:00"
@@ -693,7 +693,7 @@ if __name__ == "__main__":
     # Bennu spin + pole truth: the IAU model of the PCK (bennu_v17.tpc) about et0, set after the
     # kernels are loaded (alpha_true, delta_true, omega_true, w0_true)
 
-    # Dynamics / STT order: order 2 for the Stage 2 STTs (MCMC likelihood) only, as Case 2a;
+    # Dynamics / STT order: order 2 for the Stage 2 STTs (MCMC likelihood) only, as Case 1a;
     # truth, data and batch stay on a first-order propagator (propagator1 below).
     stt_order = 2
 
@@ -711,7 +711,7 @@ if __name__ == "__main__":
     STRANDED_DLOGP = 100.0
 
     # Truth gravity params: unnormalized degree-2 field of get_CS_unnormalized.bennu_10_10
-    # (OSIRIS-REx radio science, R_ref = 0.290 km, C20 = -J2 N20 < 0: oblate), as in case 2
+    # (OSIRIS-REx radio science, R_ref = 0.290 km, C20 = -J2 N20 < 0: oblate)
     mu_true, C_unn, S_unn = bennu_10_10()
     C20_true, C21_true, S21_true = C_unn[2, 0], C_unn[2, 1], S_unn[2, 1]
     C22_true, S22_true = C_unn[2, 2], S_unn[2, 2]
@@ -921,7 +921,7 @@ if __name__ == "__main__":
     propagator = STTPropagatorND(
         order=stt_order, f_func=f_func, A_func=A_func, B_funcs=B_funcs, n=12
     )
-    # First-order propagator for the truth and the batch (identical to Case 2a)
+    # First-order propagator for the truth and the batch (identical to Case 1a)
     propagator1 = STTPropagatorND(
         order=1, f_func=f_func, A_func=A_func, B_funcs=B_funcs, n=12
     )
@@ -1089,7 +1089,7 @@ if __name__ == "__main__":
         verbose=True,
         solver=BATCH_SOLVER,
         rank_cutoff=False,  # full rank, see BATCH_SOLVER
-        halving=True,  # step halving (the default), as in Case 1
+        halving=True,  # step halving (the default), as in Case 2
     )
     dt_batch = time.perf_counter() - t_batch
     print(f"[Timing] batch (Stage 1) wall time {dt_batch:.1f} s")
@@ -1261,7 +1261,7 @@ if __name__ == "__main__":
         cov_start[group_to_hyper[g], group_to_hyper[g]] = logsig_scale[g] ** 2
     model.setup_whitening(cov=cov_start)
     if args.valley and not LOAD_CHAIN:
-        # Valley-straightening coordinates (--valley, as case2_bennu_particle.py): profile of the
+        # Valley-straightening coordinates (--valley, as case1_bennu_particle.py): profile of the
         # posterior along the batch's least-determined position direction g (position block of
         # cov1, the launch height), over the 14 other sampled coordinates (same posterior)
         _, evec_v = np.linalg.eigh(cov1[:3, :3])

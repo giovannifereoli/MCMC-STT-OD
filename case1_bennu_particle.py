@@ -1,34 +1,37 @@
 """
-Paper Case 2 (Bennu particle, "mirror" design): OSIRIS-REx optical angles (RA/Dec, 22 images over
+Paper Case 1 (Bennu particle, "mirror" design): OSIRIS-REx optical angles (RA/Dec, 22 images over
 1.5 h) of a particle launched from Bennu's equator while the spacecraft looks along the spin axis.
-The full-rank SRIF batch converges to a shallow local minimum 26 m from the truth; the MCMC
-likelihood decides whether the posterior shows the second lobe that holds the truth.
+Over 2000 noise and reference seed pairs (case1_seed_mc.py), the cost along the launch height has
+two minima in 7.1 % of the realizations, and the full-rank SRIF batch stops in the wrong one in
+5.1 % (40 % of those with two minima). The realization here is one example: the batch converges
+to a shallow local minimum 26 m from the truth; the MCMC likelihood decides whether the posterior
+shows the second lobe that holds the truth.
 
 Usage
 -----
-    python case2_bennu_particle.py 2a     # Case 2a: second-order STT likelihood
-    python case2_bennu_particle.py 2b     # Case 2b: bank of first-order STMs (STMs only)
-    python case2_bennu_particle.py stm    # single STM about the batch (for case2_comparison.py)
+    python case1_bennu_particle.py 1a     # Case 1a: second-order STT likelihood
+    python case1_bennu_particle.py 1b     # Case 1b: bank of first-order STMs (STMs only)
+    python case1_bennu_particle.py stm    # single STM about the batch (for case1_comparison.py)
     # redo only the post-processing (clean RTN corner + summary) of a finished run:
-    python case2_bennu_particle.py 2a --post results/case2a_bennu_particle_stt2_<stamp>
+    python case1_bennu_particle.py 1a --post results/case1a_bennu_particle_stt2_<stamp>
     # walkers in valley-straightening coordinates (same posterior; folder suffix _valley):
-    python case2_bennu_particle.py 2a --valley
+    python case1_bennu_particle.py 1a --valley
 
 Cases
 -----
-2a  : the Stage 2 STTs about the batch solution ref1 are second order (DOP853; the symbolic
+1a  : the Stage 2 STTs about the batch solution ref1 are second order (DOP853; the symbolic
       B_2 tensors take ~17 min). The posterior is a curved, two-lobed
       valley in launch height and out-of-plane speed (h0, vh0): one lobe at the batch, one at
-      the truth. Results in results/case2a_bennu_particle_stt2_<stamp>/.
-2b  : STMs only. One STM about ref1 gives positions affine in the deviation, hence a single
+      the truth. Results in results/case1a_bennu_particle_stt2_<stamp>/.
+1b  : STMs only. One STM about ref1 gives positions affine in the deviation, hence a single
       Gaussian lobe (the "stm" run). The bank (StmBankResiduals) holds BANK_SMAX / BANK_DS
       anchors on each side of ref1 along the batch's least-determined position direction
       (21 STMs over +-5 batch sigmas), and blends the two neighbouring STM predictions
       linearly. It follows the curved valley and shows both lobes.
-      Results in results/case2b_bennu_particle_stmbank_<stamp>/.
+      Results in results/case1b_bennu_particle_stmbank_<stamp>/.
 stm : the single STM about ref1 (first-order Stage 2), not a paper case on its own: its chain
-      is the "single STM" curve of case2_comparison.py.
-      Results in results/case2_bennu_particle_stm_<stamp>/.
+      is the "single STM" curve of case1_comparison.py.
+      Results in results/case1_bennu_particle_stm_<stamp>/.
 
 Valley coordinates (--valley)
 -----------------------------
@@ -52,10 +55,11 @@ Design (redone 2026-11-26 in the SPICE frame IAU_BENNU)
 - Launch velocity 160 mm/s, azimuth 188 deg (from local east toward north), elevation 12 deg,
   built in the local frame of the site: v0 = vmag R_ib0^T (cos EL (cos AZ e + sin AZ n) + sin EL u).
 - Reference seed 239 (20 % / 20 % / 1 % / 1 % offsets; the reference starts ~80 m from the truth
-  along the pole) and noise seed 395. They were picked, among the seeds whose linearized cost
-  profile along h0 has two minima about 2.5 apart, so that the batch stops in the far one.
+  along the pole) and noise seed 395: one example of the wrong-minimum outcome (5.1 % of the
+  seed pairs in case1_seed_mc.py), picked among the seeds whose linearized cost profile along h0
+  has two minima about 2.5 apart, so that the batch stops in the far one.
 - Batch: full rank (rank_cutoff=False), Gauss-Newton with step halving (the BatchLSQ default,
-  as in Case 1). With C21 = S21 = 0 the degree-2 field is symmetric about the equator; the cost
+  as in Case 2). With C21 = S21 = 0 the degree-2 field is symmetric about the equator; the cost
   along h0 is a valley with the best fit at h0 = -6.2 m (cost 34.30) and a shallow minimum at
   h0 = +25.7 m, where the batch lands (cost 36.80, 2.50 above; the linearized profile puts it
   2.45 above).
@@ -73,8 +77,8 @@ Outputs
 - the usual figures (scene, geometry, traces without the stranded walkers, ACF, post-fits,
   corners);
 - chain.npz (MCMCModel.save_chain) and batch.npz (x0_ref1, cov1, true_delta, x0_true, the data
-  y_obs / obs_weights / sc_pos / sigma, the ref1 trajectory, the dynamics constants; for 2b the
-  bank anchors), read by case2_comparison.py;
+  y_obs / obs_weights / sc_pos / sigma, the ref1 trajectory, the dynamics constants; for 1b the
+  bank anchors), read by case1_comparison.py;
 - fig_corner_rtn_<tag>.pdf (tag stt2 / stmbank / stm): RTN corner redrawn without stranded
   walkers (a walker whose post-burn-in median log-posterior is > STRANDED_DLOGP below the
   ensemble median), plus a printed summary (acceptance, tau, truth Mahalanobis distances under
@@ -129,12 +133,6 @@ You MUST provide:
 Units:
 - km, km/s, seconds (ET)
 """
-
-# TODO: change plot from x to z!
-# TODO: Add SRP and attitude? maybe create measurement gaps
-# TODO: Read chelseay and make realistic
-# TODO: Check all the math
-# TODO: Implement ADS? To improve performance and correctness
 
 # NOTE: For second order, you generally need tighter tolerances, use `RK45`,
 # and call `propagate_state` or `propagate_state_stm_only` instead of `propagate`.
@@ -712,13 +710,13 @@ def postprocess_run(run_dir, tag):
 
 
 # ============================================================
-# Case 2b: bank of STMs along the batch's least-determined position direction
+# Case 1b: bank of STMs along the batch's least-determined position direction
 # ============================================================
 
 
 class StmBankResiduals:
     """
-    Normalized RA/Dec residuals from a bank of first-order STMs (Case 2b). Picklable.
+    Normalized RA/Dec residuals from a bank of first-order STMs (Case 1b). Picklable.
 
     A single STM about ref1 makes the positions affine in the deviation delta0, so the
     posterior is one Gaussian lobe. The bank puts anchors delta_k = s_k v on the line along
@@ -773,7 +771,7 @@ class StmBankResiduals:
 if __name__ == "__main__":
 
     ap = argparse.ArgumentParser(description=__doc__.split("Cases")[0])
-    ap.add_argument("case", nargs="?", default="2a", choices=["2a", "2b", "stm"])
+    ap.add_argument("case", nargs="?", default="1a", choices=["1a", "1b", "stm"])
     ap.add_argument(
         "--post",
         metavar="RUN_DIR",
@@ -796,11 +794,11 @@ if __name__ == "__main__":
     T0_SCRIPT = time.perf_counter()  # [Timing] summary at the end (run.log)
     CASE = args.case
     # results folder and fig_corner_rtn_<TAG>
-    TAG = {"2a": "stt2", "2b": "stmbank", "stm": "stm"}[CASE]
+    TAG = {"1a": "stt2", "1b": "stmbank", "stm": "stm"}[CASE]
     RUN_NAME = {
-        "2a": "case2a_bennu_particle_stt2",
-        "2b": "case2b_bennu_particle_stmbank",
-        "stm": "case2_bennu_particle_stm",
+        "1a": "case1a_bennu_particle_stt2",
+        "1b": "case1b_bennu_particle_stmbank",
+        "stm": "case1_bennu_particle_stm",
     }[CASE]
     if args.post:
         postprocess_run(args.post, TAG)
@@ -828,12 +826,12 @@ if __name__ == "__main__":
     # Bennu spin + pole truth: the IAU model of the PCK (bennu_v17.tpc) about et0, set after the
     # kernels are loaded (alpha_true, delta_true, omega_true, w0_true)
 
-    # Dynamics / STT order. Case 2a: order 2 for the Stage 2 STTs (MCMC likelihood) only;
-    # truth, data and batch stay on a first-order propagator (propagator1 below). Cases 2b and
+    # Dynamics / STT order. Case 1a: order 2 for the Stage 2 STTs (MCMC likelihood) only;
+    # truth, data and batch stay on a first-order propagator (propagator1 below). Cases 1b and
     # stm are first order throughout.
-    stt_order = 2 if CASE == "2a" else 1
+    stt_order = 2 if CASE == "1a" else 1
 
-    # Case 2b bank of STMs: anchors at s = -BANK_SMAX, ..., +BANK_SMAX batch sigmas, step
+    # Case 1b bank of STMs: anchors at s = -BANK_SMAX, ..., +BANK_SMAX batch sigmas, step
     # BANK_DS, along the batch's least-determined position direction (21 STMs)
     BANK_SMAX = 5.0
     BANK_DS = 0.5
@@ -846,7 +844,7 @@ if __name__ == "__main__":
     BATCH_SOLVER = "srif"
 
     # Truth gravity params: unnormalized degree-2 field of get_CS_unnormalized.bennu_10_10
-    # (OSIRIS-REx radio science, R_ref = 0.290 km, C20 = -J2 N20 < 0: oblate), as in case 2
+    # (OSIRIS-REx radio science, R_ref = 0.290 km, C20 = -J2 N20 < 0: oblate)
     mu_true, C_unn, S_unn = bennu_10_10()
     C20_true, C21_true, S21_true = C_unn[2, 0], C_unn[2, 1], S_unn[2, 1]
     C22_true, S22_true = C_unn[2, 2], S_unn[2, 2]
@@ -907,7 +905,7 @@ if __name__ == "__main__":
     SEED_WALKERS = 7
     # Saved chain: every run writes chain.npz into its results folder. Set LOAD_CHAIN to
     # such a file to skip the sampling and redo the diagnostics and figures from it.
-    LOAD_CHAIN = None  # e.g. "results/case2a_bennu_particle_stt2_<stamp>/chain.npz"
+    LOAD_CHAIN = None  # e.g. "results/case1a_bennu_particle_stt2_<stamp>/chain.npz"
     # Also save fig_corner_rtn: the corner plot with the position and velocity deviations in
     # the RTN frame (radial, along-track, orbit normal) of the batch solution ref1 about the
     # central body (MCMCPlots.rtn_corner_map), from every post-burn-in sample. Off: the RTN
@@ -1036,7 +1034,7 @@ if __name__ == "__main__":
     propagator = STTPropagatorND(
         order=stt_order, f_func=f_func, A_func=A_func, B_funcs=B_funcs, n=12
     )
-    # First-order propagator for the truth, the batch and the Case 2b bank: the data and the
+    # First-order propagator for the truth, the batch and the Case 1b bank: the data and the
     # batch are identical in all three cases
     propagator1 = STTPropagatorND(
         order=1, f_func=f_func, A_func=A_func, B_funcs=B_funcs, n=12
@@ -1212,7 +1210,7 @@ if __name__ == "__main__":
         verbose=True,
         solver=BATCH_SOLVER,
         rank_cutoff=False,  # full rank, see BATCH_SOLVER
-        halving=True,  # step halving (the default), as in Case 1
+        halving=True,  # step halving (the default), as in Case 2
     )
     dt_batch = time.perf_counter() - t_batch
     print(f"[Timing] batch (Stage 1) wall time {dt_batch:.1f} s")
@@ -1228,9 +1226,9 @@ if __name__ == "__main__":
     MCMCPlots.configure(PARAM_SYM, disp_unit, disp_scale)
 
     # --------------------------
-    # Stage 2: relinearize about ref1 (2a: order-2 STTs; stm: one STM; 2b: a bank of STMs)
+    # Stage 2: relinearize about ref1 (1a: order-2 STTs; stm: one STM; 1b: a bank of STMs)
     # --------------------------
-    if CASE == "2b":
+    if CASE == "1b":
         # Least-determined position direction of the batch (largest eigenvalue of the
         # position block of cov1) and the line delta = s v on which it moves, every other
         # parameter following its batch correlation (v = cov1 g / sqrt(g' cov1 g))
@@ -1335,7 +1333,7 @@ if __name__ == "__main__":
         observed_data=y_obs,
     )
     model.setup_whitening(cov=0.5 * (cov1 + cov1.T))  # walker start N(MAP, cov1)
-    # Batch solution, truth, data, ref1 trajectory and dynamics constants (case2_comparison.py
+    # Batch solution, truth, data, ref1 trajectory and dynamics constants (case1_comparison.py
     # can sample the exact reference from this file while the MCMC runs); written again with
     # the MCMC estimate after the run
     batch_kw = dict(
@@ -1410,7 +1408,7 @@ if __name__ == "__main__":
     # Posterior mode (for the corners and the post-processing)
     map_kw = dict(theta_map=model.find_map()) if SHOW_MAP else {}
     # Batch solution and truth, for the post-processing (and comparisons across runs); first
-    # written before the MCMC (above), for case2_comparison.py --exact-only
+    # written before the MCMC (above), for case1_comparison.py --exact-only
     np.savez(fig_dir / "batch.npz", **batch_kw, theta_hat=theta_hat, P_mcmc=P_mcmc, **map_kw)
 
     # --------------------------

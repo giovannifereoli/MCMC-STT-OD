@@ -1,35 +1,35 @@
 """
-Case 2 seed Monte Carlo: over random (noise, reference) seed pairs of the "mirror" design
-(case2_bennu_particle.py), how often the cost along the launch height h0 has two minima, and
-how often the Case 2 batch stops in the wrong one.
+Case 1 seed Monte Carlo: over random (noise, reference) seed pairs of the "mirror" design
+(case1_bennu_particle.py), how often the cost along the launch height h0 has two minima, and
+how often the Case 1 batch stops in the wrong one.
 
 The paper's seeds (noise 395, reference 239) were picked so that the batch stops in the shallow
-minimum 2.50 above the best fit (see case2_bennu_particle.py, Design). This script puts a rate
+minimum 2.50 above the best fit (see case1_bennu_particle.py, Design). This script puts a rate
 on that outcome: fresh seed pairs (noise 100000 + i, reference 200000 + i, disjoint from the
-ranges searched in the design), everything else as Case 2.
+ranges searched in the design), everything else as Case 1.
 
 Usage
 -----
-    python case2_seed_mc.py                  # N_REAL realizations, geometry from the newest Case 2
-                                             # batch.npz; results/case2_seed_mc_<stamp>/
-    python case2_seed_mc.py --n 200 --procs 4
-    python case2_seed_mc.py --load results/case2_seed_mc_<stamp>/mc.npy
+    python case1_seed_mc.py                  # N_REAL realizations, geometry from the newest Case 1
+                                             # batch.npz; results/case1_seed_mc_<stamp>/
+    python case1_seed_mc.py --n 200 --procs 4
+    python case1_seed_mc.py --load results/case1_seed_mc_<stamp>/mc.npy
                                              # summary + figure of a finished run (written next
                                              # to that file)
-    python case2_seed_mc.py --validate       # the fast batch against the saved Case 2 batch
+    python case1_seed_mc.py --validate       # the fast batch against the saved Case 1 batch
 
 One realization
 ---------------
 1. Data: the truth trajectory observed from the saved spacecraft positions at the saved epochs
    and visibility, RA/Dec noise from the noise seed (as generate_opnav_measurements_from_sc).
 2. Reference: truth - dev, dev ~ N(0, (20 % |r|, 20 % |v|, 1 % GM, 1 % |Cnm|)^2) from the
-   reference seed (as case2_bennu_particle.py); prior N(reference, prior_sigma^2) as Case 2.
-3. Batch: BatchLSQ.gn_with_stm unchanged with the Case 2 settings (SRIF, full rank, step
+   reference seed (as case1_bennu_particle.py); prior N(reference, prior_sigma^2) as Case 1.
+3. Batch: BatchLSQ.gn_with_stm unchanged with the Case 1 settings (SRIF, full rank, step
    halving, max_iter 30, tol 1e-8). Only its propagator is replaced: the exact degree-2
-   dynamics of case2_comparison.py (Degree2Dynamics) with a central-difference STM (step 1e-4
+   dynamics of case1_comparison.py (Degree2Dynamics) with a central-difference STM (step 1e-4
    prior sigmas) from one stacked DOP853 solve (rtol 1e-11, atol 1e-14) of the nominal and
    the 24 perturbed trajectories; the angles need only the position rows. This reproduces the
-   saved Case 2 batch exactly (--validate) in 0.1 s instead of ~17 min.
+   saved Case 1 batch exactly (--validate) in 0.1 s instead of ~17 min.
 4. Continuation: the same Gauss-Newton restarted from the batch result for up to 300 more
    iterations (Gauss-Newton keeps no state but the iterate), to see where a batch that stopped
    at 30 iterations was heading.
@@ -50,12 +50,12 @@ Outcome of the batch:
   reaches the center: no impact event in the point-mass + degree-2 field).
 Two minima are the same when they differ by less than TOL_H in h0 and TOL_C in cost.
 
-Outputs (results/case2_seed_mc_<stamp>/)
+Outputs (results/case1_seed_mc_<stamp>/)
 -------
 - mc.npy: one dict per realization (seeds, reference and batch h0, costs, the profile, its
   refined minima and barriers);
 - summary.txt: the rates (95 % binomial intervals) printed at the end;
-- fig_case2_seed_mc.pdf: (a) batch h0 relative to the best fit against the reference's offset
+- fig_case1_seed_mc.pdf: (a) batch h0 relative to the best fit against the reference's offset
   along the pole, by outcome, with the paper's realization (a stopped-short batch beyond the
   converged ones is drawn on the axis edge, and their count is noted); (b) cost gap between the two lowest
   minima of the realizations whose profile has two minima, by outcome.
@@ -83,21 +83,21 @@ from scipy.stats import norm
 
 import MCMCPlots
 from BatchLSQ import BatchLSQ
-from case2_comparison import Degree2Dynamics
-from case2_bennu_particle import radec_and_partials_from_los, wrap_to_pi
+from case1_comparison import Degree2Dynamics
+from case1_bennu_particle import radec_and_partials_from_los, wrap_to_pi
 
 RESULTS = Path(__file__).resolve().parent / "results"
-BATCH_GLOB = "case2b_bennu_particle_stmbank_*"  # newest plain run (any Case 2 run has the same geometry)
+BATCH_GLOB = "case1b_bennu_particle_stmbank_*"  # newest plain run (any Case 1 run has the same geometry)
 SHOW_FIGS = False
 
 N_REAL = 2000
 NOISE0, REF0 = 100000, 200000  # seed pair i = (NOISE0 + i, REF0 + i)
-PAPER_SEEDS = (395, 239)  # (noise, reference) of case2_bennu_particle.py
+PAPER_SEEDS = (395, 239)  # (noise, reference) of case1_bennu_particle.py
 PROCS = 8
 
 KW = dict(rtol=1e-11, atol=1e-14, method="DOP853")  # as the case runs
 FD_REL = 1e-4  # central-difference step of the STM, in prior sigmas
-MAX_ITER = 30  # Case 2 batch
+MAX_ITER = 30  # Case 1 batch
 MAX_ITER_CONT = 300  # continuation and refinement
 GRID = np.arange(-60.0, 80.0 + 1e-9, 1.0)  # profile h0 grid [m]
 CAP = 60.0  # profile stops this far above its lowest value
@@ -206,13 +206,13 @@ class FDPropagator:
 
 class Setup:
     """
-    The Case 2 geometry from a batch.npz: truth, epochs, spacecraft, noise, weights, priors and
+    The Case 1 geometry from a batch.npz: truth, epochs, spacecraft, noise, weights, priors and
     dynamics constants.
 
     Parameters
     ----------
     b : mapping
-        np.load of a Case 2 batch.npz.
+        np.load of a Case 1 batch.npz.
     """
 
     def __init__(self, b):
@@ -231,7 +231,7 @@ class Setup:
         self.sc_state = sc_state
 
     def data(self, noise_seed):
-        """RA/Dec of the truth with noise from noise_seed (as case2_bennu_particle.py)."""
+        """RA/Dec of the truth with noise from noise_seed (as case1_bennu_particle.py)."""
         los = self.r_true - self.sc
         ra, dec, _, _ = radec_and_partials_from_los(los)
         rng = np.random.default_rng(noise_seed)
@@ -242,7 +242,7 @@ class Setup:
         return y
 
     def reference(self, ref_seed):
-        """Reference (prior mean, batch start) from ref_seed (as case2_bennu_particle.py)."""
+        """Reference (prior mean, batch start) from ref_seed (as case1_bennu_particle.py)."""
         x = self.x0_true
         rng = np.random.default_rng(ref_seed)
         dev = np.hstack([
@@ -280,7 +280,7 @@ class Problem:
 
     def batch(self, x_init=None, max_iter=MAX_ITER):
         """
-        The Case 2 batch (Stage 1) from x_init (default: the reference), prior N(x_ref,
+        The Case 1 batch (Stage 1) from x_init (default: the reference), prior N(x_ref,
         psig^2). Gauss-Newton keeps no state but the iterate, so batch(batch(x)[0], m)
         continues the same iteration.
 
@@ -542,7 +542,7 @@ def summary(rows, paper, src):
     W = 62
     row = lambda lab, x: f"  {lab:{W}s}{pct(x)}"
     L = [
-        f"Case 2 seed Monte Carlo: {N} realizations, noise seeds {int(f('noise').min())}-"
+        f"Case 1 seed Monte Carlo: {N} realizations, noise seeds {int(f('noise').min())}-"
         f"{int(f('noise').max())}, reference seeds {int(f('ref').min())}-{int(f('ref').max())}; "
         f"geometry, priors and batch settings of {src}",
         f"(h0 = launch height along the pole relative to the truth; J = -2 ln p; best fit = lowest "
@@ -559,7 +559,7 @@ def summary(rows, paper, src):
         row("the truth's lobe holds the best fit", f("tl_global")),
         row("    given two minima", f("tl_global")[two]),
         "",
-        f"Batch (SRIF, full rank, step halving, max_iter {MAX_ITER}, as Case 2)",
+        f"Batch (SRIF, full rank, step halving, max_iter {MAX_ITER}, as Case 1)",
         row("converged at the best fit", cat == "best"),
         row("converged at another minimum (the wrong one)", other),
         row("    farther from the truth than the best fit (as the paper)", far),
@@ -607,7 +607,7 @@ def summary(rows, paper, src):
 
 
 def figure(rows, paper, out_dir):
-    """fig_case2_seed_mc.pdf (see the module docstring)."""
+    """fig_case1_seed_mc.pdf (see the module docstring)."""
     f = lambda key: np.array([q.get(key, np.nan) for q in rows], dtype=float)
     cat = np.array([q["cat"] for q in rows])
     href, dh, dP = f("h_ref"), f("dh_b"), f("dP")
@@ -639,7 +639,7 @@ def figure(rows, paper, out_dir):
     col, mk = sty.get(paper["cat"], (MCMCPlots.C_MC, "s"))
     a.plot(paper["h_ref"], paper["dh_b"], ls="none", marker=mk, ms=6.5, mfc=col, mec="k",
            mew=0.8, zorder=5)
-    a.annotate("Case 2", (paper["h_ref"], paper["dh_b"]), xytext=(-8, 6),
+    a.annotate("Case 1", (paper["h_ref"], paper["dh_b"]), xytext=(-8, 6),
                textcoords="offset points", ha="right", va="bottom", fontsize=7)
     a.axhline(0.0, color="0.5", lw=0.5, zorder=1)
     a.set_xlabel(r"Reference offset along the pole [m]")
@@ -656,7 +656,7 @@ def figure(rows, paper, out_dir):
         cols.append(col_)
     b.hist(stack, bins=bins, stacked=True, color=cols, edgecolor="white", linewidth=0.4)
     b.axvline(paper["dP_b"], color="k", lw=0.8, ls=":")
-    b.text(paper["dP_b"], b.get_ylim()[1] * 0.97, " Case 2", ha="left", va="top", fontsize=7)
+    b.text(paper["dP_b"], b.get_ylim()[1] * 0.97, " Case 1", ha="left", va="top", fontsize=7)
     b.set_xlim(bins[0], bins[-1])
     b.set_xticks(np.arange(0, top + 1, 2))
     b.set_xticklabels([f"{t:.0f}" for t in np.arange(0, top, 2)] + [rf"$\geq${top:.0f}"])
@@ -671,7 +671,7 @@ def figure(rows, paper, out_dir):
                               mec="white", mew=0.3, label=f"Failed ({n_fail})"))
     fig.legend(handles=handles, loc="outside upper center", ncol=3)
     MCMCPlots.set_figure_dir(out_dir)
-    MCMCPlots.save_figure(fig, "fig_case2_seed_mc")
+    MCMCPlots.save_figure(fig, "fig_case1_seed_mc")
 
 
 def _stamp(p):
@@ -693,7 +693,7 @@ def _save_npy(path, obj):
 
 
 def validate(path):
-    """The fast batch against the batch saved by a Case 2 run (data, reference, solution)."""
+    """The fast batch against the batch saved by a Case 1 run (data, reference, solution)."""
     b = np.load(path, allow_pickle=True)
     S = Setup(b)
     y = S.data(PAPER_SEEDS[0])
@@ -715,7 +715,7 @@ def validate(path):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--batch", help="Case 2 batch.npz (default: the newest Case 2b run)")
+    ap.add_argument("--batch", help="Case 1 batch.npz (default: the newest Case 1b run)")
     ap.add_argument("--n", type=int, default=N_REAL, help="realizations")
     ap.add_argument("--procs", type=int, default=PROCS)
     ap.add_argument("--load", metavar="NPY", help="summary + figure of a finished run")
@@ -732,7 +732,7 @@ def main():
         out_dir = Path(args.load).resolve().parent
         res = list(np.load(args.load, allow_pickle=True))
     else:
-        out_dir = RESULTS / f"case2_seed_mc_{datetime.now().strftime('%y%m%d%H%M%S')}"
+        out_dir = RESULTS / f"case1_seed_mc_{datetime.now().strftime('%y%m%d%H%M%S')}"
         out_dir.mkdir(parents=True, exist_ok=True)
         print(f"[Seed MC] {args.n} realizations on {args.procs} processes; geometry from "
               f"{path.parent.name}; results in {out_dir}", flush=True)

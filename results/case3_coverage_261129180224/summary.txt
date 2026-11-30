@@ -1,0 +1,57 @@
+Case 3 coverage study (linear-Gaussian), 2000 realizations; data information from results/case3_bennu_popper_hierSH_261129151236/chain.npz
+Seeds: realization i draws noise, state a priori and SH a priori from default_rng(300000 + i)
+sigma_SH = 0.0003 = 10 sigma_fix in every realization
+
+Coverage of the central 68 % intervals (95 % binomial interval):
+                        fixed-prior SRIF        hierarchical posterior
+   x0                 8.5 % [ 7.3,  9.8]           57.5 % [55.3, 59.7]
+   y0                 8.5 % [ 7.3,  9.8]           57.6 % [55.4, 59.8]
+   z0                 8.2 % [ 7.0,  9.5]           57.8 % [55.6, 60.0]
+   vx0               10.1 % [ 8.8, 11.5]           61.5 % [59.3, 63.6]
+   vy0                9.5 % [ 8.3, 10.9]           61.1 % [59.0, 63.3]
+   vz0                9.7 % [ 8.4, 11.1]           60.9 % [58.7, 63.0]
+   GM                18.9 % [17.2, 20.7]           62.4 % [60.2, 64.5]
+   C20                8.2 % [ 7.0,  9.5]           56.8 % [54.6, 59.0]
+   C21                9.2 % [ 8.0, 10.6]           62.0 % [59.9, 64.2]
+   S21                8.5 % [ 7.3,  9.8]           64.7 % [62.5, 66.7]
+   C22                7.5 % [ 6.3,  8.7]           59.4 % [57.2, 61.5]
+   S22                8.0 % [ 6.8,  9.2]           58.1 % [55.9, 60.3]
+   12-D               0.0 % [ 0.0,  0.2]           55.7 % [53.5, 57.9]
+   sigma_SH                            -           60.9 % [58.7, 63.0]
+   mean over the 12: fixed 9.6 %, hierarchical 60.0 %
+
+Coverage of the central 95 % intervals (95 % binomial interval):
+                        fixed-prior SRIF        hierarchical posterior
+   x0                15.9 % [14.4, 17.6]           87.9 % [86.4, 89.3]
+   y0                15.2 % [13.7, 16.9]           87.9 % [86.4, 89.3]
+   z0                15.1 % [13.6, 16.7]           88.0 % [86.5, 89.4]
+   vx0               19.1 % [17.4, 20.9]           91.7 % [90.4, 92.8]
+   vy0               18.6 % [16.9, 20.3]           91.3 % [90.0, 92.5]
+   vz0               17.4 % [15.8, 19.1]           91.2 % [89.9, 92.4]
+   GM                32.9 % [30.8, 35.0]           92.0 % [90.7, 93.2]
+   C20               15.5 % [13.9, 17.2]           88.0 % [86.5, 89.4]
+   C21               17.9 % [16.3, 19.7]           91.7 % [90.4, 92.9]
+   S21               16.1 % [14.6, 17.8]           93.2 % [92.0, 94.3]
+   C22               13.9 % [12.5, 15.5]           90.3 % [89.0, 91.6]
+   S22               16.9 % [15.2, 18.6]           87.7 % [86.2, 89.1]
+   12-D               0.0 % [ 0.0,  0.2]           89.6 % [88.2, 90.9]
+   sigma_SH                            -           89.5 % [88.0, 90.8]
+   mean over the 12: fixed 17.9 %, hierarchical 90.1 %
+
+Chi2 test of the fixed-prior SRIF (dof 89; chi2_red thresholds 1.259 at 5 %, 1.381 at 1 %):
+   fixed-prior SRIF   chi2_red median 1.475; rejected at 5 %  72.2 %, at 1 %  59.0 %
+   hierarchical mean  chi2_red median 1.019; rejected at 5 %   7.8 %, at 1 %   2.1 %
+   loose SRIF         chi2_red median 1.001; rejected at 5 %   6.0 %, at 1 %   1.7 %
+   fixed-prior SRIF passes the 5 % test but its 95 % intervals miss the truth in at least one parameter: 27.8 % of the realizations
+
+Errors (median, 90 %): |r0 - r0_true| [m]: fixed 20.9, 53.1; hierarchical mean 19.8, 49.8
+   RMS SH error / SH_SIGMA_TRUE: a priori 0.94, fixed 0.81, hierarchical mean 0.51
+   hyperposterior median of sigma_SH / true sigma_SH: median 0.81, 5-95 % 0.19-1.44
+   hyperposterior grid edge mass: max 7.6e-11
+
+Paper realization (z = Phi^-1(PIT), truth offset in posterior sigmas):
+   fixed       x0:-15.1 y0:-14.5 z0:-14.7 vx0:-2.5 vy0:-3.1 vz0:-3.1 GM:-1.6 C20:-4.0 C21:+6.3 S21:-4.1 C22:+0.2 S22:+8.2
+   hierarchical x0:-1.6  y0:-1.5  z0:-1.5  vx0:+1.3  vy0:+1.1  vz0:+1.2  GM:+1.0  C20:-0.1  C21:+0.5  S21:+1.8  C22:+1.7  S22:+1.6
+   joint level: fixed 1.0000, hierarchical 1.000; sigma_SH PIT 0.765
+   hierarchical max |z| 1.76; realizations with max |z| below it: 54.4 %, below 2: 66.8 %
+   fixed-prior data chi2_red (linear) 1.248 (Case 3 exact 1.22); realizations with a larger one: 73.7 %

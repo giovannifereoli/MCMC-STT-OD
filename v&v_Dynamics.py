@@ -42,11 +42,6 @@ Units:
 - km, km/s, seconds (ET)
 """
 
-# TODO: add SRP and attitude?
-# TODO: read chelseay and make realistic
-# TODO: check all the math
-# TODO: improve all plots in general
-
 import os
 import sys
 from pathlib import Path

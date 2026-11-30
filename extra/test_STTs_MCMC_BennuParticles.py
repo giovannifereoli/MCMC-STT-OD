@@ -555,7 +555,7 @@ if __name__ == "__main__":
         n_walkers=128,
         burn_in=200,
         thin=20,
-        spherical_spread=1e-3,  # TODO: use =1 for case 3, show jay the difference!
+        spherical_spread=1e-3,
         method_optimize="Powell",
         use_demoves=True,
     )

@@ -13,16 +13,6 @@ from scipy.optimize import least_squares
 # NOTE: Hypothesis (HP)
 # Spacecraft hovering in Bennu’s body-fixed frame. OpNav measurements are generated from a fixed observer.
 
-# TODO: Scenario Setup & Physical Model
-# - Verify correctness and physical units of: gravity model, J2 perturbation, solar radiation pressure (SRP)
-# - Verify correctness of __main__ setup
-# - Increase realism / complexity of the scenario: visibility constraints, realistic observation geometry, OSIRIS-REx SPKs
-# - Consolidate and clearly separate the three scenarios:
-#     1) Nominal case (well-behaved, working baseline)
-#     2) Banana-shaped posterior case
-#     3) IOD / multimodal / batch OD failing case
-# - Improve plotting routines (labels, spacing, reference handling, etc.)
-
 # NOTE:
 # This MCMC framework is meant to help the OD analyst explore the posterior distribution of the state estimate, especially
 # when different OD solutions obtained under different assumptions are mutually inconsistent.

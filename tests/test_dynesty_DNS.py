@@ -42,12 +42,6 @@ Units:
 - km, km/s, seconds (ET)
 """
 
-# TODO: change plot from x to z!
-# TODO: Add SRP and attitude? maybe create measurement gaps
-# TODO: Read chelseay and make realistic
-# TODO: Check all the math
-# TODO: Implement ADS? To improve performance and correctness
-
 # NOTE: For second order, you generally need tighter tolerances, use `RK45`,
 # and call `propagate_state` or `propagate_state_stm_only` instead of `propagate`.
 
@@ -1142,7 +1136,6 @@ if __name__ == "__main__":
     FRAME_I = "J2000"
     ABCORR = "NONE"
 
-    # TODO: 7 days was a nightmare for batch, see where it's a better example. maybe look at the 20 particles of gravity
     # Observation window (must be covered by SPK)
     utc0 = "2019-03-01T00:00:00"
     utc1 = "2019-03-01T01:30:00"

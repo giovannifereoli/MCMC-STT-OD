@@ -1,31 +1,31 @@
 """
-Paper Case 2 comparison: the posterior of the "mirror" design (case2_bennu_particle.py) under four
+Paper Case 1 comparison: the posterior of the "mirror" design (case1_bennu_particle.py) under four
 likelihoods, all on the same data, priors and batch solution ref1:
 
   exact      : the full nonlinear dynamics (degree-2 field, every walker integrated), sampled here
                as the reference;
-  STT-2      : Case 2a, second-order STTs about ref1;
-  STM bank   : Case 2b, the bank of first-order STMs along the batch's least-determined position
+  STT-2      : Case 1a, second-order STTs about ref1;
+  STM bank   : Case 1b, the bank of first-order STMs along the batch's least-determined position
                direction;
-  single STM : one first-order STM about ref1 (the "stm" run of case2_bennu_particle.py).
+  single STM : one first-order STM about ref1 (the "stm" run of case1_bennu_particle.py).
 
 Usage
 -----
-    python case2_comparison.py                  # latest case 2 runs; samples the exact reference
-    python case2_comparison.py --exact results/case2_comparison_<stamp>/exact_reference.npz
+    python case1_comparison.py                  # latest case 1 runs; samples the exact reference
+    python case1_comparison.py --exact results/case1_comparison_<stamp>/exact_reference.npz
                                                 # reuse an exact reference: figure + table only,
                                                 # written to the folder of that file
-    python case2_comparison.py --exact-only     # sample the exact reference only (data from the
-                                                # newest case 2 batch.npz), no figure
-    python case2_comparison.py --runs DIR_2A DIR_2B DIR_STM     # explicit run folders
-    python case2_comparison.py --valley --runs DIR_2A_VALLEY DIR_2B_VALLEY DIR_STM
+    python case1_comparison.py --exact-only     # sample the exact reference only (data from the
+                                                # newest case 1 batch.npz), no figure
+    python case1_comparison.py --runs DIR_1A DIR_1B DIR_STM     # explicit run folders
+    python case1_comparison.py --valley --runs DIR_1A_VALLEY DIR_1B_VALLEY DIR_STM
                                                 # exact reference in valley coordinates
-                                                # (results/case2_comparison_<stamp>_valley/)
+                                                # (results/case1_comparison_<stamp>_valley/)
 
-Outputs (results/case2_comparison_<stamp>/)
+Outputs (results/case1_comparison_<stamp>/)
 -------
 - exact_reference.npz: the exact-dynamics chains (post-burn-in, thinned; per seed and walker);
-- fig_case2_comparison.pdf: (a) marginal of the launch height h0 above Bennu's equator,
+- fig_case1_comparison.pdf: (a) marginal of the launch height h0 above Bennu's equator,
   (b) h0 against the out-of-plane launch speed vh0, (c) h0 against GM; 68 / 95 % regions of the
   four posteriors overlaid, with the truth and the batch;
 - summary.txt: the table printed at the end (quantiles, lobe shares, truth credible levels).
@@ -43,22 +43,22 @@ dynamics of generate_stt_functions_bennu_deg2 (inertial frame, degree-2 gravity 
 frame rotated by R_ib(t) = Rz(w0 + omega t) Rx(pi/2 - delta) Rz(alpha + pi/2), SPICE IAU_BENNU). A walker whose
 trajectory comes within R_IMPACT = 0.2 km of the center has hit Bennu: it gets zero posterior
 density, and the solve goes on without it from the impact time. A failed stacked solve is redone
-one walker at a time. The constants, data, priors and ref1 come from batch.npz of the case 2
+one walker at a time. The constants, data, priors and ref1 come from batch.npz of the case 1
 runs, and the exact positions at ref1 are checked against the saved ref1 trajectory.
 
 With --valley the walkers of the exact reference move in valley-straightening coordinates
-(MCMC.build_valley_map / ValleyMap, as case2_bennu_particle.py --valley): z = h e + Q (y*(h) +
+(MCMC.build_valley_map / ValleyMap, as case1_bennu_particle.py --valley): z = h e + Q (y*(h) +
 C(h) w) in the batch-whitened coordinates z (theta = mean + L1 z, L1 L1^T = cov1), h along the
 batch's least-determined position direction, with the profile path y*(h) and conditional
 Cholesky factor C(h) fitted on the exact residuals (vectorized central-difference Jacobians).
 The log-posterior gets log |dz/dv| (same posterior); the chains are mapped back to the
 prior-whitened coordinates before tau, burn-in and thinning, and saved as without the map.
-Without --run folders, --valley takes the newest _valley runs of Cases 2a / 2b (the single STM
+Without --run folders, --valley takes the newest _valley runs of Cases 1a / 1b (the single STM
 posterior is Gaussian: its plain run).
 
 Every posterior drops its stranded walkers (median log-posterior more than STRANDED_DLOGP below
 the ensemble median) and the samples of the other walkers that lie as far below, as
-case2_bennu_particle.py does.
+case1_bennu_particle.py does.
 """
 
 import argparse
@@ -83,11 +83,11 @@ from MCMC import build_valley_map
 
 RESULTS = Path(__file__).resolve().parent / "results"
 RUN_GLOBS = {
-    "stt2": "case2a_bennu_particle_stt2_*",
-    "bank": "case2b_bennu_particle_stmbank_*",
-    "stm": "case2_bennu_particle_stm_*",
+    "stt2": "case1a_bennu_particle_stt2_*",
+    "bank": "case1b_bennu_particle_stmbank_*",
+    "stm": "case1_bennu_particle_stm_*",
 }
-STRANDED_DLOGP = 100.0  # as case2_bennu_particle.py
+STRANDED_DLOGP = 100.0  # as case1_bennu_particle.py
 
 # Exact reference sampler: the MCMC settings of the case runs (see the docstring)
 N_SEEDS = 4
@@ -126,7 +126,7 @@ def _rx(th):
 
 class Degree2Dynamics:
     """
-    Vectorized point-mass + degree-2 dynamics of case2_bennu_particle.py.
+    Vectorized point-mass + degree-2 dynamics of case1_bennu_particle.py.
 
     The body-frame potential U = GM / r + GM R^2 Q / r^5, with
     Q = C20 (3 z^2 - r^2) / 2 + 3 C21 x z + 3 S21 y z + 3 C22 (x^2 - y^2) + 6 S22 x y
@@ -279,16 +279,16 @@ class Degree2Dynamics:
 
 class ExactLogPosterior:
     """
-    Vectorized log-posterior of the case 2 runs with exact dynamics, in prior-whitened
+    Vectorized log-posterior of the case 1 runs with exact dynamics, in prior-whitened
     coordinates z (theta = mean + sigma z, theta the deviation about ref1). Picklable.
 
     log p(z) = -0.5 |r(theta)|^2 - 0.5 |z|^2, r the normalized, visibility-weighted RA/Dec
-    residuals (as case2_bennu_particle.py; constants dropped).
+    residuals (as case1_bennu_particle.py; constants dropped).
 
     Parameters
     ----------
     b : mapping
-        batch.npz of a case 2 run.
+        batch.npz of a case 1 run.
     """
 
     def __init__(self, b):
@@ -479,7 +479,7 @@ def sample_exact(b, n_seeds, n_min, out_path, demoves=False, valley=False):
     Parameters
     ----------
     b : mapping
-        batch.npz of a case 2 run (data, priors, ref1, batch covariance, dynamics constants).
+        batch.npz of a case 1 run (data, priors, ref1, batch covariance, dynamics constants).
     n_seeds, n_min : int
         Seeds, and the minimum steps of each run.
     demoves : bool
@@ -571,7 +571,7 @@ def _drop_stranded(lp_chain):
 
 def load_run(run_dir):
     """
-    Physical initial states of a case 2 run, without stranded walkers.
+    Physical initial states of a case 1 run, without stranded walkers.
 
     Returns
     -------
@@ -656,7 +656,7 @@ def _extent(arrs, lo=0.2, hi=99.8, pad=0.12):
 
 def compare(post, pole, x0_true, x0_ref1, labels, out_dir):
     """
-    Figure fig_case2_comparison.pdf and the summary table.
+    Figure fig_case1_comparison.pdf and the summary table.
 
     Parameters
     ----------
@@ -750,14 +750,14 @@ def compare(post, pole, x0_true, x0_ref1, labels, out_dir):
     ]
     fig.legend(handles=handles, loc="outside upper center", ncol=len(handles))
     MCMCPlots.set_figure_dir(out_dir)
-    MCMCPlots.save_figure(fig, "fig_case2_comparison")
+    MCMCPlots.save_figure(fig, "fig_case1_comparison")
 
     # Table
     h_ex = Q["exact"][0]
     tv_bins = np.linspace(*ext_h, 61)
     p_ex = np.histogram(h_ex, bins=tv_bins)[0] / h_ex.size
     lines = [
-        f"Case 2 comparison (h0 = launch height above the equator, vh0 = out-of-plane launch "
+        f"Case 1 comparison (h0 = launch height above the equator, vh0 = out-of-plane launch "
         f"speed; truth h0 = {tru[0]:+.1f} m, vh0 = {tru[1]:+.1f} mm/s; batch h0 = {bat[0]:+.1f} m, "
         f"vh0 = {bat[1]:+.1f} mm/s; lobe split at h0 = {split:.1f} m, the minimum of the exact "
         f"h0 marginal between them)",
@@ -811,7 +811,7 @@ def compare(post, pole, x0_true, x0_ref1, labels, out_dir):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--runs", nargs=3, metavar=("DIR_2A", "DIR_2B", "DIR_STM"))
+    ap.add_argument("--runs", nargs=3, metavar=("DIR_1A", "DIR_1B", "DIR_STM"))
     ap.add_argument(
         "--exact", metavar="NPZ", help="reuse this exact_reference.npz (outputs go next to it)"
     )
@@ -827,7 +827,7 @@ def main():
         "--valley",
         action="store_true",
         help="exact reference in valley-straightening coordinates (same posterior); default runs: "
-        "the newest _valley runs of Cases 2a / 2b; outputs in case2_comparison_<stamp>_valley",
+        "the newest _valley runs of Cases 1a / 1b; outputs in case1_comparison_<stamp>_valley",
     )
     args = ap.parse_args()
 
@@ -836,7 +836,7 @@ def main():
         out_dir = Path(args.exact).resolve().parent
     else:
         out_dir = RESULTS / (
-            f"case2_comparison_{datetime.now().strftime('%y%m%d%H%M%S')}"
+            f"case1_comparison_{datetime.now().strftime('%y%m%d%H%M%S')}"
             f"{'_de' if args.demoves else ''}{'_valley' if args.valley else ''}"
         )
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -883,8 +883,8 @@ def main():
     n_bank = int(B["bank"]["bank_s"].size) if "bank_s" in B["bank"].files else 0
     labels = {
         "exact": "Exact dynamics",
-        "stt2": "STT-2 (Case 2a)",
-        "bank": f"Bank of {n_bank} STMs (Case 2b)",
+        "stt2": "STT-2 (Case 1a)",
+        "bank": f"Bank of {n_bank} STMs (Case 1b)",
         "stm": "Single STM",
     }
     post = {k: load_run(d) for k, d in runs.items()}
