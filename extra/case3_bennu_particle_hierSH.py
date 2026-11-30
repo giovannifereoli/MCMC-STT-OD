@@ -1,10 +1,12 @@
 """
-Paper Case 3 (Bennu particle, hierarchical SH prior): the Case 2a scenario (the "mirror" design of
+Former paper Case 3, moved to extra/ on 2026-11-29 (run from the project folder: python
+extra/case3_bennu_particle_hierSH.py).
+Bennu particle, hierarchical SH prior: the Case 2a scenario (the "mirror" design of
 case2_bennu_particle.py, second-order STT likelihood) with the prior scales of the degree-2 SH
 coefficients learned from the data (one hyperparameter per order m).
-Results in results/case3_bennu_particle_hierSH_<stamp>/; with --valley the walkers move in the
-valley-straightening coordinates of case2_bennu_particle.py --valley (same posterior), results in
-results/case3_bennu_particle_hierSH_<stamp>_valley/.
+Results in extra/results/case3_bennu_particle_hierSH_<stamp>/; with --valley the walkers move in
+the valley-straightening coordinates of case2_bennu_particle.py --valley (same posterior), results
+in extra/results/case3_bennu_particle_hierSH_<stamp>_valley/.
 
 The geometry, data, reference, priors, batch and Stage 2 STTs are those of Case 2a: epoch
 2019-04-29T18:35:00 (+90 min, 22 images, the spacecraft along the south pole axis), launch from
@@ -176,6 +178,10 @@ import trimesh
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 from scipy.stats import norm
+
+# The script lives in extra/: the project modules and data are in the parent folder
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 
 from STTPropagationND import STTPropagatorND
 from MCMC import MCMCModel
@@ -668,7 +674,7 @@ if __name__ == "__main__":
     # --------------------------
     # USER SETTINGS (edit these)
     # --------------------------
-    KERNEL_ROOT = Path("./data/kernels")
+    KERNEL_ROOT = ROOT / "data" / "kernels"
     SC_NAME = "OSIRIS-REX"
     CENTER = "BENNU"
     FRAME_I = "J2000"
@@ -766,7 +772,7 @@ if __name__ == "__main__":
     SEED_WALKERS = 7
     # Saved chain: every run writes chain.npz into its results folder. Set LOAD_CHAIN to
     # such a file to skip the sampling and redo the diagnostics and figures from it.
-    LOAD_CHAIN = None  # e.g. "results/case3_bennu_particle_hierSH_<stamp>/chain.npz"
+    LOAD_CHAIN = None  # e.g. "extra/results/case3_bennu_particle_hierSH_<stamp>/chain.npz"
     # Also save fig_corner_rtn: the corner plot with the position and velocity deviations in
     # the RTN frame (radial, along-track, orbit normal) of the batch solution ref1 about the
     # central body (MCMCPlots.rtn_corner_map).
@@ -845,7 +851,7 @@ if __name__ == "__main__":
     # --------------------------
     # Particle detach point on Bennu surface
     # --------------------------
-    mesh_path = "data/shape_models/BennuRadar.obj"
+    mesh_path = str(ROOT / "data" / "shape_models" / "BennuRadar.obj")
     bennu_mesh = trimesh.load(mesh_path, force="mesh")
     vertices = np.asarray(bennu_mesh.vertices)
 

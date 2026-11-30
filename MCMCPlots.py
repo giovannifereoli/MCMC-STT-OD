@@ -39,7 +39,7 @@ import matplotlib.colors as mcolors
 import matplotlib.pyplot as plt
 import matplotlib.ticker as mticker
 import numpy as np
-from matplotlib.legend_handler import HandlerTuple
+from matplotlib.legend_handler import HandlerLine2D, HandlerTuple
 from matplotlib.lines import Line2D
 from matplotlib.patches import Ellipse, Patch
 from matplotlib.ticker import MaxNLocator
@@ -2104,6 +2104,10 @@ def plot_corner(
     param_scale=None,
     map_theta=None,
     show_batch_mean=False,
+    prior_name="Prior",
+    prior_mixed=True,
+    batch_fixed=None,
+    batch_fixed_label=None,
 ):
     """
     Corner plot of the posterior against the batch covariance and the truth (square, TXT_W).
@@ -2183,6 +2187,21 @@ def plot_corner(
     show_batch_mean : bool
         Mark batch_mean on the 2D panels of batch-estimated parameters (not on panels with
         a prior_idx parameter), with its own legend entry. Off by default.
+    prior_name : str
+        Legend entry of the prior overlay (followed by the sigma levels).
+    prior_mixed : bool
+        If False, the prior overlay has no 2D contours on the panels that pair a prior_idx
+        parameter with another one (e.g. a fixed prior on the coefficients against the
+        hyperprior of their scale, whose product is neither prior).
+    batch_fixed : dict {int: float}, optional
+        prior_idx parameters that the batch held fixed (e.g. the prior scale of a fixed-prior
+        fit), with their value in the coordinates of `samples` (internal units). The batch is
+        a point mass in them: a vermillion line on their diagonal, and on the panels that pair
+        one with a batch-estimated parameter its 1/2/3-sigma ellipses collapse to a segment at
+        the fixed value, with ticks at +/-1, 2, 3 sigma (and the batch estimate if
+        show_batch_mean). Own legend entry. Off by default.
+    batch_fixed_label : str, optional
+        Legend entry of batch_fixed (default: BATCH_LABEL + ", Fixed Value").
 
     Returns
     -------
@@ -2213,6 +2232,11 @@ def plot_corner(
     diamond = dict(marker="D", mfc="white", mec=C_POST, mew=0.9)  # posterior mode
     square = dict(marker="s", mfc=C_BATCH, mec="white", mew=0.4)  # batch estimate
     show_bm = bool(show_batch_mean) and bm is not None
+    fixed = {} if batch_fixed is None else {int(k): float(v) * s[int(k)] for k, v in batch_fixed.items()}
+    if not set(fixed) <= pri:
+        raise ValueError("batch_fixed: every index must be in prior_idx")
+    if fixed and (bm is None or bc is None):
+        raise ValueError("batch_fixed needs batch_mean and batch_cov")
 
     masses = np.array([0.393, 0.865, 0.989])
     fills = [_tint(C_POST, a) for a in (0.16, 0.38, 0.68)]
@@ -2268,6 +2292,8 @@ def plot_corner(
         lo, hi = np.minimum(lo, mp), np.maximum(hi, mp)
     if show_bm and bc is None:
         lo, hi = np.minimum(lo, bm), np.maximum(hi, bm)
+    for k, v in fixed.items():
+        lo[k], hi[k] = min(lo[k], v), max(hi[k], v)
     pad = 0.06 * (hi - lo)
     h_lo, h_hi = lo - pad, hi + pad  # posterior histogram range (as without the prior)
     if has_prior:
@@ -2395,6 +2421,8 @@ def plot_corner(
                         ls="--",
                         lw=0.9 * lw_s,
                     )
+                if i in fixed:  # the batch held it fixed: a point mass
+                    ax.axvline(fixed[i], color=C_BATCH, lw=0.9 * lw_s)
                 if tr is not None:
                     ax.axvline(
                         tr[i],
@@ -2434,7 +2462,10 @@ def plot_corner(
                 else:
                     ax.plot(P2[:, 0], P2[:, 1], ",", color=C_POST, alpha=0.2, zorder=1)
                 pdens = None
-                if dists is not None:  # exact: product of the two marginal pdfs
+                skip_p = not prior_mixed and ((i in pri) != (j in pri))
+                if skip_p:
+                    pass
+                elif dists is not None:  # exact: product of the two marginal pdfs
                     gx = np.linspace(lo[j], hi[j], 241)
                     gy = np.linspace(lo[i], hi[i], 241)
                     GXp, GYp = np.meshgrid(gx, gy)
@@ -2453,7 +2484,7 @@ def plot_corner(
                         linewidths=0.7 * lw_s,
                         zorder=2.5,
                     )
-                elif dists is not None:  # flat product (two uniform priors): its support box
+                elif dists is not None and not skip_p:  # flat product (two uniform priors): its support box
                     (a_j, b_j), (a_i, b_i) = dists[j].support(), dists[i].support()
                     if np.all(np.isfinite([a_j, b_j, a_i, b_i])):
                         ax.plot(
@@ -2477,6 +2508,26 @@ def plot_corner(
                             lw=0.7 * lw_s,
                             zorder=3,
                         )
+                if n_pri == 1 and (i in fixed or j in fixed):
+                    # batch x fixed: the ellipses collapse to the line at the fixed value,
+                    # ticks at +/-1, 2, 3 sigma of the batch-estimated parameter
+                    k_e, v = (j, fixed[i]) if i in fixed else (i, fixed[j])
+                    sd_e = np.sqrt(bc[k_e, k_e])
+                    t = bm[k_e] + sd_e * np.array([-3.0, -2.0, -1.0, 1.0, 2.0, 3.0])
+                    seg, vv = t[[0, -1]], np.full(2, v)
+                    tick = dict(color=C_BATCH, ls="none", ms=0.6 * ms_star, mew=0.7 * lw_s, zorder=3)
+                    if i in fixed:  # horizontal (y: the fixed parameter)
+                        ax.plot(seg, vv, color=C_BATCH, lw=0.7 * lw_s, zorder=3)
+                        ax.plot(t, np.full(6, v), marker="|", **tick)
+                        if show_bm:
+                            ax.plot(bm[k_e], v, ls="none", ms=0.62 * ms_star, zorder=3.6, **square)
+                    else:
+                        ax.plot(vv, seg, color=C_BATCH, lw=0.7 * lw_s, zorder=3)
+                        ax.plot(np.full(6, v), t, marker="_", **tick)
+                        if show_bm:
+                            ax.plot(v, bm[k_e], ls="none", ms=0.62 * ms_star, zorder=3.6, **square)
+                elif n_pri == 2 and i in fixed and j in fixed and show_bm:
+                    ax.plot(fixed[j], fixed[i], ls="none", ms=0.62 * ms_star, zorder=3.6, **square)
                 if tr is not None:
                     hollow = i in realized or j in realized
                     ax.plot(
@@ -2528,11 +2579,16 @@ def plot_corner(
     if has_prior:  # after the batch entry (or the posterior one, without a batch)
         k = 2 if bm is not None and bc is not None else 1
         handles.insert(k, Line2D([], [], color=C_PRIOR, lw=0.9, ls="--"))
-        leg_labels.insert(k, f"Prior {sig123}")
+        leg_labels.insert(k, f"{prior_name} {sig123}")
     if show_bm:  # after the batch entry (or the posterior one, without a batch)
         k = 2 if bc is not None else 1
         handles.insert(k, Line2D([], [], ls="none", ms=4.5, **square))
         leg_labels.insert(k, f"{BATCH_LABEL} Estimate")
+    h_fixed = None
+    if fixed:  # after the batch entries: a line with ticks, as on the batch x fixed panels
+        h_fixed = Line2D([], [], color=C_BATCH, lw=0.9, marker="|", ms=5, mew=0.9)
+        handles.insert(3 if show_bm else 2, h_fixed)
+        leg_labels.insert(3 if show_bm else 2, batch_fixed_label or f"{BATCH_LABEL}, Fixed Value")
     if mp is not None:
         handles.insert(1, Line2D([], [], color=C_POST, lw=0.9, ls="--", ms=5, **diamond))
         leg_labels.insert(1, "Posterior Mode (MAP)")
@@ -2545,7 +2601,8 @@ def plot_corner(
         bbox_to_anchor=(corner_box.x1, corner_box.y1),
         bbox_transform=fig.transFigure,
         fontsize=8,
-        handler_map={tuple: HandlerTuple(ndivide=None, pad=0.0)},
+        handler_map={tuple: HandlerTuple(ndivide=None, pad=0.0)}
+        | ({h_fixed: HandlerLine2D(numpoints=3)} if h_fixed is not None else {}),
         handlelength=3.0,
         handleheight=1.0,
         labelspacing=0.6,
@@ -3295,6 +3352,129 @@ def plot_prediction_history(
     return save_figure(fig, name)
 
 
+# ============================================================
+# HIERARCHICAL PRIOR (case3_bennu_popper_hierSH.py)
+# ============================================================
+
+
+def plot_hyperposterior(
+    s_samples,
+    hyper_loc,
+    hyper_scale,
+    titles,
+    realized=None,
+    pred=None,
+    truth=None,
+    xlabel=None,
+    ref_label="Fixed Prior Scale",
+    bins=40,
+    name="fig_hyperposterior",
+    realized_label="Realized Deviation Scale",
+):
+    """
+    Hyperposterior of the prior scales sigma_g = exp(s_g), one panel per group.
+
+    The x axis is sigma_g / sigma_0,g on a log scale (sigma_0,g = exp(hyper_loc[g]), the fixed
+    prior of the conventional fit); densities are per unit log10(sigma_g / sigma_0,g). Drawn:
+    MCMC samples (blue histogram), Gaussian hyperprior of s_g (dashed reddish purple), an
+    optional semi-analytic prediction (grey), the fixed prior scale sigma_0,g (vermillion), the
+    optional true prior scale (black solid) and the optional realized deviation scale of the
+    truth (black dotted). Full text width; one column for a single group.
+
+    Parameters
+    ----------
+    s_samples : array_like, shape (M, G)
+        Posterior samples of s_g = ln sigma_g.
+    hyper_loc, hyper_scale : array_like, shape (G,)
+        Mean (= ln sigma_0,g) and standard deviation of the Gaussian hyperprior of s_g.
+    titles : sequence of str, length G
+        Panel titles (prefixed "(a) ", "(b) ", ...).
+    realized : array_like, shape (G,), optional
+        ln of the realized deviation scale of each group (RMS of truth - prior mean).
+    pred : sequence of (axis, density), length G, optional
+        Predicted marginal of s_g on a grid (density per unit s), e.g. linear-Gaussian.
+    truth : array_like, shape (G,), optional
+        ln of the true prior scale of each group (the sd the truth was drawn with).
+    xlabel : str, optional
+        x-axis label (LaTeX, without units); default sigma_g / sigma_0,g.
+    ref_label : str
+        Legend entry of the reference line at sigma_g = sigma_0,g.
+    bins : int
+        Histogram bins per panel.
+    name : str
+        File name of the PDF.
+    realized_label : str
+        Legend entry of the realized deviation scale.
+
+    Returns
+    -------
+    Path
+        The saved PDF.
+    """
+    s = np.atleast_2d(np.asarray(s_samples, dtype=float))
+    loc = np.asarray(hyper_loc, dtype=float)
+    wid = np.asarray(hyper_scale, dtype=float)
+    G = loc.size
+    ln10 = math.log(10.0)
+    fig, axes = plt.subplots(1, G, figsize=(TXT_W if G > 1 else COL_W, 2.05 if G > 1 else 2.35),
+                             layout="constrained", squeeze=False)
+    axes = axes[0]
+    for g, ax in enumerate(axes):
+        z = (s[:, g] - loc[g]) / ln10  # log10(sigma / sigma_0)
+        wz = wid[g] / ln10
+        z_lo = [-3.5 * wz, np.quantile(z, 0.001)]
+        z_hi = [3.5 * wz, np.quantile(z, 0.999)]
+        if realized is not None:
+            zr = (realized[g] - loc[g]) / ln10
+            z_lo.append(zr)
+            z_hi.append(zr)
+        if truth is not None:
+            zt = (truth[g] - loc[g]) / ln10
+            z_lo.append(zt)
+            z_hi.append(zt)
+        lo, hi = min(z_lo), max(z_hi)
+        pad = 0.06 * (hi - lo)
+        lo, hi = lo - pad, hi + pad
+        h, edges = np.histogram(z, bins=bins, range=(np.quantile(z, 0.0005), np.quantile(z, 0.9995)), density=True)
+        h *= np.mean((z >= edges[0]) & (z <= edges[-1]))  # density of all samples, not of the shown ones
+        ax.stairs(h, 10.0**edges, fill=True, color=_tint(C_POST, 0.3), lw=0, zorder=1)
+        ax.stairs(h, 10.0**edges, color=C_POST, lw=0.9, zorder=3)
+        zz = np.linspace(lo, hi, 600)
+        ax.plot(10.0**zz, norm.pdf(zz, 0.0, wz), color=C_PRIOR, ls="--", lw=1.1, zorder=4)
+        if pred is not None:
+            ax_s, p_s = pred[g]
+            ax.plot(10.0 ** ((np.asarray(ax_s) - loc[g]) / ln10), np.asarray(p_s) * ln10, color=C_MC, lw=1.4, zorder=2)
+        ax.axvline(1.0, color=C_BATCH, lw=1.0, zorder=5)
+        if realized is not None:
+            ax.axvline(10.0**zr, color=C_TRUTH, ls=":", lw=1.2, zorder=6)
+        if truth is not None:
+            ax.axvline(10.0**zt, color=C_TRUTH, lw=1.0, zorder=6)
+        ax.set_xscale("log")
+        ax.set_xlim(10.0**lo, 10.0**hi)
+        ax.set_ylim(0.0, None)
+        subs = (1.0,) if hi - lo > 2.5 else (1.0, 2.0, 5.0)
+        ax.xaxis.set_major_locator(mticker.LogLocator(base=10.0, subs=subs))
+        ax.xaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f"{v:g}"))
+        ax.xaxis.set_minor_formatter(mticker.NullFormatter())
+        ax.yaxis.grid(False)
+        ax.set_xlabel((r"$\sigma_g/\sigma_{0,g}$" if xlabel is None else xlabel) + " [-]")
+        ax.set_title(f"({chr(ord('a') + g)}) {titles[g]}" if G > 1 else titles[g], loc="left")
+    axes[0].set_ylabel("Probability Density [-]")
+
+    handles = [
+        Patch(facecolor=_tint(C_POST, 0.3), edgecolor=C_POST, lw=0.9, label="MCMC"),
+        Line2D([], [], color=C_PRIOR, ls="--", lw=1.1, label="Hyperprior"),
+    ]
+    if pred is not None:
+        handles.append(Line2D([], [], color=C_MC, lw=1.4, label="Linear-Gaussian Prediction"))
+    handles.append(Line2D([], [], color=C_BATCH, lw=1.0, label=ref_label))
+    if truth is not None:
+        handles.append(Line2D([], [], color=C_TRUTH, lw=1.0, label="True Prior Scale"))
+    if realized is not None:
+        handles.append(Line2D([], [], color=C_TRUTH, ls=":", lw=1.2, label=realized_label))
+    fig.legend(handles=handles, loc="outside upper center", ncol=len(handles) if G > 1 else 2, columnspacing=0.9,
+               handlelength=1.6)
+    return save_figure(fig, name)
 
 
 # ============================================================
