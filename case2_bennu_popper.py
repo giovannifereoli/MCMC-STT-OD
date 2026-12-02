@@ -29,6 +29,20 @@ Geometry
   by the sphere of radius R_ref. USE_RANGE adds range.
 - Estimated: x0 = [r0, v0, GM, C20, C21, S21, C22, S22] of the popper (12 parameters).
 
+Priors (PRIOR_SET = "mission"): what OSIRIS-REx knew at Detailed Survey
+- r0, v0: truth - draw (seed 42) at 100 m and 2 cm/s per axis (release state of the popper).
+- GM: 4.892 +- 0.006 m^3/s^2 (0.12 %), the radio-science value of Approach, Preliminary Survey
+  and Orbit A (Scheeres et al. 2019, Nat. Astron. 3, 352), 0.26 sigma above the truth (4.8904).
+- C20, C22, S22: a priori = the constant-density field of the shape model Bennu2019.obj (2.6 %
+  off in C20, 11 % in J22, 3.6 deg in lambda22). sigma 2.5e-3 (C20, 6 %), 1e-3 (C22, S22, half
+  of J22): random density variations of 10 % on 50 m scales inside the shape give 2.6e-3 and
+  8e-4 (Bennu turned out more uniform: 1.1e-3 and 3e-4).
+- C21, S21: a priori 0, sigma 1e-4: Bennu spins about its axis of maximum inertia, so the
+  degree-2 field has no C21, S21 in IAU_BENNU up to the tilt of that axis from the pole (1e-4 =
+  0.12 deg). The constant-density shape would give C21 = 6e-4, from its 1.4 m center-of-mass offset.
+PRIOR_SET = "loose" keeps the priors of the 2026-11-26 runs (a priori = truth - draw; GM 5 %,
+C20 50 %, 3e-3 on the others; folder + _loose).
+
 Why this posterior is not Gaussian
 The dynamics are invariant under the one-parameter group g_delta (scenario_ISL_SH2.py): rotate
 r0, v0 by delta about the pole, (C21, S21) by delta and (C22, S22) by 2 delta; the new orbit is
@@ -53,6 +67,15 @@ Sampling (as scenario_ISL_SH2.py)
   N_EXACT_CHECK posterior samples) reports the importance-sampling ESS of the surrogate.
 - STT_ORDER = 1 (default): the Stage-2 surrogate uses the STMs only; 2 adds the second-order
   STT (results folder suffix _stt2). Stage 1 does not depend on it.
+- USE_VALLEY_MAP = True (default False; results folder suffix _valley): a run that needs no
+  knowledge of the symmetry. No chart (theta = dx) and no surrogate: the likelihood is exact
+  (all the walkers of a half-ensemble propagated in one stacked solve_ivp, MCMCModel.run with
+  vectorize=True), and the walkers move in the coordinates of a data-driven valley map
+  (MCMCModel.setup_valley_map: profile of the exact posterior along the batch's least-determined
+  position direction, the largest eigenvector of the position block of cov1). The walkers start
+  about ref1 (no MAP search); shorter step budget (VALLEY_* settings), ~0.2 s per step. The
+  symmetry chart only enters the printed diagnostics (data chi2 along g_delta, arc-angle
+  spread).
 - SH_PRIOR = "uniform" (CASE = "2b") replaces the Gaussian priors of C20, C21, S21, C22, S22 by
   boxes x0_ref +- UNIFORM_HALF_WIDTH prior sigmas (GM, r0, v0 stay Gaussian; results folder
   suffix _uniform). Stage 1 only needs a reference point: it uses Gaussians with the mean and sd
@@ -60,10 +83,10 @@ Sampling (as scenario_ISL_SH2.py)
 
 Pipeline
   1) SPICE: OREx states at the epochs; truth popper orbit, noisy Doppler on the visible epochs.
-  2) A priori x0_ref = truth - prior draw.
+  2) A priori x0_ref: r0, v0 = truth - prior draw; GM, degree 2 as in Priors.
   3) Stage 1: batch SRIF (BatchLSQ, STMs; BATCH_SOLVER = "ud": Bierman U-D) on growing arcs,
-     Gauss-Newton iterations with step halving on the exact MAP cost, the step solved for in
-     symmetry-chart coordinates: x0_ref1 = exact MAP of the full arc, cov1 = SRIF covariance.
+     Gauss-Newton iterations with step halving on the exact MAP cost: x0_ref1 = exact MAP of
+     the full arc, cov1 = SRIF covariance.
   4) Stage 2: STMs (STT_ORDER = 1) or STTs about x0_ref1; data chi2 along g_delta (exact /
      plain STT / chart STT).
   5) MCMC in chart coordinates; chain saved to chain.npz (LOAD_CHAIN replots a saved run).
@@ -76,8 +99,8 @@ Pipeline
      (gmm_prediction, the GMM block of extra_ryugu_probe.py): fig_gmm_stm_propagation (+ _rtn),
      fig_gmm_prediction_history.
 
-The degree-2 dynamics, the symmetry chart and the helpers (gmm_prediction included) are
-imported from extra/scenario_ISL_SH2.py.
+The degree-2 dynamics and the helpers (gmm_prediction included) are imported from
+extra/scenario_ISL_SH2.py, the symmetry chart from SymmetryChart.py.
 
 Units: km, km/s, s.
 """
@@ -98,9 +121,7 @@ from BatchLSQ import BatchLSQ
 from get_CS_unnormalized import bennu_10_10, bennu_spin_spice
 from extra.scenario_ISL_SH2 import (
     Degree2Gravity,
-    IdentityChart,
     MCMCModelChart,
-    SymmetryChart,
     _Rx_act,
     _Rz_act,
     _Tee,
@@ -114,6 +135,7 @@ from extra.scenario_ISL_SH2 import (
     range_rangerate_and_partials,
 )
 from STTPropagationND import STTPropagatorND
+from SymmetryChart import IdentityChart, SymmetryChart
 
 MCMCPlots.SHOW_FIGS = True  # plt.show() after each figure is saved
 
@@ -151,6 +173,28 @@ def spice_states(target, et0, tau, frame, abcorr, center):
 # ============================================================
 
 
+def shape_degree2(path, R):
+    """
+    Unnormalized C20, C21, S21, C22, S22 of a homogeneous body (closed mesh in km, body-fixed
+    frame) about its center of mass, from the second moments J_ij = int x_i x_j dm / M:
+    C20 = (J_zz - (J_xx + J_yy) / 2) / R^2, C21 = J_xz / R^2, S21 = J_yz / R^2,
+    C22 = (J_xx - J_yy) / (4 R^2), S22 = J_xy / (2 R^2).
+    """
+    m = trimesh.load(path, force="mesh")
+    m.apply_translation(-m.center_mass)
+    inertia = m.moment_inertia / m.volume  # unit density, per unit mass
+    J = 0.5 * np.trace(inertia) * np.eye(3) - inertia
+    return np.array(
+        [
+            (J[2, 2] - 0.5 * (J[0, 0] + J[1, 1])) / R**2,
+            J[0, 2] / R**2,
+            J[1, 2] / R**2,
+            (J[0, 0] - J[1, 1]) / (4.0 * R**2),
+            J[0, 1] / (2.0 * R**2),
+        ]
+    )
+
+
 def curvature_metric(a, b):
     """
     Bend of b along a: least squares b = c0 + c1 a + c2 a^2 on standardized samples, returned
@@ -180,6 +224,9 @@ if __name__ == "__main__":
     CASE = "2a"
     STT_ORDER = 1  # surrogate order: 1 = STMs only, 2 = second-order STTs (on the slice; folder + _stt2)
     USE_SYMMETRY_CHART = True  # False: sample dx with the plain STT (fails along the crescent)
+    # Chart-free run (folder + _valley; see the docstring): exact likelihood, walkers in valley-map
+    # coordinates; USE_SYMMETRY_CHART and STT_ORDER then only set the diagnostics
+    USE_VALLEY_MAP = False
     # Stage-1 batch solver: "srif" (square-root information filter, Householder) or "ud"
     # (Bierman U-D, one scalar measurement at a time); same MAP and covariance. "ud" adds
     # "_ud" to the results folder.
@@ -236,12 +283,24 @@ if __name__ == "__main__":
     sigma_range = 1e-3  # km (1 m; weight 0 unless USE_RANGE)
     sigma_range_rate = 1e-7  # km/s (0.1 mm/s)
 
-    # Prior (1 sigma) on x0 = [r0, v0, GM, C20, C21, S21, C22, S22]
+    # Prior (1 sigma) on x0 = [r0, v0, GM, C20, C21, S21, C22, S22]. PRIOR_SET = "mission": what
+    # OSIRIS-REx knew at Detailed Survey (see Priors in the docstring); "loose": the priors of the
+    # 2026-11-26 runs (a priori = truth - draw; GM 5 %, C20 50 %, 3e-3 on the others; folder
+    # + _loose)
+    PRIOR_SET = "mission"
     sig_prior_r = 0.1  # km
     sig_prior_v = 2e-5  # km/s (2 cm/s)
-    sig_prior_gm = 0.05 * GM_true  # 5 %
-    sig_prior_c20 = 0.5 * abs(cs_true[0])  # 50 %
-    sig_prior_c2m = 3e-3  # C21, S21, C22, S22 (J22 = 2.1e-3: not known a priori)
+    if PRIOR_SET == "mission":
+        GM_APRIORI = 4.892e-9  # km^3/s^2: Scheeres et al. 2019 (Nat. Astron. 3, 352), +- 0.006 m^3/s^2
+        sig_prior_gm = 0.006e-9  # 0.12 %
+        SH_APRIORI_SHAPE = HERE / "data" / "shape_models" / "Bennu2019.obj"  # constant density
+        # C20, C21, S21, C22, S22: heterogeneity (C20, C22, S22) and principal-axis tilt (C21, S21)
+        sig_prior_sh = np.array([2.5e-3, 1e-4, 1e-4, 1e-3, 1e-3])
+    elif PRIOR_SET == "loose":
+        sig_prior_gm = 0.05 * GM_true  # 5 %
+        sig_prior_sh = np.array([0.5 * abs(cs_true[0])] + [3e-3] * 4)  # 50 % of |C20|; 3e-3 > J22
+    else:
+        raise ValueError(f"PRIOR_SET = {PRIOR_SET!r}: 'mission' or 'loose'")
 
     # Integration (truth, batch, STTs), as in all the paper cases
     ivp = dict(method="DOP853", rtol=1e-11, atol=1e-14)
@@ -266,21 +325,35 @@ if __name__ == "__main__":
     SEED_WALKERS = 7
     STRANDED_DLOGP = 100.0  # walkers this far below the ensemble median are left out of tau
     N_EXACT_CHECK = 1000  # posterior samples propagated exactly (importance check)
+    # USE_VALLEY_MAP: the exact likelihood costs ~0.2 s per step (128 walkers), so the run is
+    # shorter: at least VALLEY_N_SAMPLES steps, then blocks of VALLEY_CHECK_EVERY up to
+    # N_TAU x max(tau) or VALLEY_MAX_SAMPLES; valley profile step and stop (build_valley_map)
+    VALLEY_N_SAMPLES = 20000
+    VALLEY_CHECK_EVERY = 10000
+    VALLEY_MAX_SAMPLES = 150000
+    VALLEY_DH = 0.2
+    VALLEY_DLOGP_STOP = 25.0
+    VALLEY_H_MAX = 60.0
 
     # Posterior split (GMM) + STM propagation past the arc (as extra_ryugu_probe.py); Case 2a
     GMM_PROPAGATION = CASE == "2a"
     gmm_target_hours = 48.0  # [h since utc0]; the arc ends at ARC_HOURS
     # K = 8 (as the Ryugu probe) puts part of the crescent's sag into the mean-motion direction:
-    # ~2.5x the Monte Carlo spread at 48 h. K = 32 matches it (45 vs 48 m at 48 h), ~40 s.
-    gmm_n_components = 32
+    # ~2.5x the Monte Carlo spread at 48 h. K = 32 matches the 1-sigma spread but two thin
+    # components still leak the sag into along-track lobes at 48 h (2.6 % of the GMM mass with no
+    # Monte Carlo support, 43 vs 6 m along-track for one of them), visible at 3 sigma. K = 64
+    # removes them (1.0 %, the Monte Carlo level); K = 128 gains little, ~40 s more than K = 32.
+    gmm_n_components = 64
     gmm_select_bic = False  # True: K in 1..12 by BIC
     GMM_FIT_CHART = False  # True: fit in chart coordinates (see gmm_prediction)
     n_mc_prop = 1000  # posterior samples propagated exactly (one stacked solve)
     n_t_prop = 97  # output epochs (every 30 min to 48 h)
-    gmm_prob = 0.99
+    # Nested 1, 2, 3 sigma regions (2-D masses 39.3, 86.5, 98.9 %, as the corner plots) of
+    # the GMM and SRIF in fig_gmm_stm_propagation(_rtn); a float draws one region (e.g. 0.99)
+    gmm_prob = tuple(1.0 - np.exp(-0.5 * k**2) for k in (1.0, 2.0, 3.0))
     GMM_BATCH = True  # also propagate the batch Gaussian N(0, cov1)
     GMM_RTN = True  # also save the RTN version of fig_gmm_stm_propagation
-    GMM_SHOW_MC = False
+    GMM_SHOW_MC = True  # grey cloud of the exact Monte Carlo (n_mc_prop samples)
     GMM_SHOW_COMPONENTS = False
     GMM_SHOW_EPOCH = False  # True: also the posterior at the epoch (top row) in fig_gmm_stm_propagation(_rtn)
 
@@ -317,7 +390,7 @@ if __name__ == "__main__":
     # Folder name: case<CASE>_bennu_popper(_uniform)_YYMMDDHHMMSS, e.g.
     # results/case2a_bennu_popper_261122133644 (+ _circular without the release error,
     # + _stt<order> with STT_ORDER > 1, + _plain without the symmetry chart, + _ud with the
-    # U-D batch)
+    # U-D batch; USE_VALLEY_MAP: + _valley instead of _stt<order> / _plain)
     fig_dir = MCMCPlots.set_figure_dir(
         HERE
         / "results"
@@ -327,9 +400,10 @@ if __name__ == "__main__":
             + "_"
             + datetime.now().strftime("%y%m%d%H%M%S")
             + ("" if DELIVERY else "_circular")
-            + (f"_stt{STT_ORDER}" if STT_ORDER > 1 else "")
-            + ("" if USE_SYMMETRY_CHART else "_plain")
+            + ("_valley" if USE_VALLEY_MAP else
+               (f"_stt{STT_ORDER}" if STT_ORDER > 1 else "") + ("" if USE_SYMMETRY_CHART else "_plain"))
             + ("_ud" if BATCH_SOLVER == "ud" else "")
+            + ("_loose" if PRIOR_SET == "loose" else "")
         )
     )
     # Screen output also goes to run.log in the results folder
@@ -542,14 +616,17 @@ if __name__ == "__main__":
     # --------------------------
     # A priori reference and priors
     # --------------------------
-    prior_sigma = np.array(
-        [sig_prior_r] * 3
-        + [sig_prior_v] * 3
-        + [sig_prior_gm, sig_prior_c20]
-        + [sig_prior_c2m] * 4
-    )
+    prior_sigma = np.concatenate([[sig_prior_r] * 3, [sig_prior_v] * 3, [sig_prior_gm], sig_prior_sh])
     rng_ref = np.random.default_rng(42)
-    x0_ref = x0_true - prior_sigma * rng_ref.standard_normal(12)
+    x0_ref = x0_true - prior_sigma * rng_ref.standard_normal(12)  # r0, v0 (and all with "loose")
+    if PRIOR_SET == "mission":
+        cs_shape = shape_degree2(SH_APRIORI_SHAPE, R_ref)
+        x0_ref[6] = GM_APRIORI
+        x0_ref[7:12] = [cs_shape[0], 0.0, 0.0, cs_shape[3], cs_shape[4]]
+        print(
+            f"\n[Prior] mission: GM a priori {GM_APRIORI * 1e9:.3f} m^3/s^2; degree 2 of {SH_APRIORI_SHAPE.name} "
+            f"at constant density (C21 = S21 = 0): {np.array2string(x0_ref[7:12], precision=4)}"
+        )
     print("\n[Prior] sigmas:", prior_sigma)
     print("[Reference] truth - a priori, in prior sigmas:", np.round((x0_true - x0_ref) / prior_sigma, 2))
     # Box priors on the degree-2 coefficients (SH_PRIOR = "uniform"): x0_ref +- UNIFORM_HALF_WIDTH
@@ -584,14 +661,11 @@ if __name__ == "__main__":
     # Stage 1: batch SRIF (STMs) on growing arcs
     # --------------------------
     # From the a priori state (~100 m and ~2 cm/s off on a 0.4 km, 9 cm/s orbit) Gauss-Newton
-    # on the full arc does not converge: each arc of STAGE1_ARCS_H starts from the solution of
-    # the previous one, with the priors kept centered on x0_ref. The MAP sits in a curved valley
-    # close to g_delta (OREx near the spin axis), ~10 deg of rotation away from the 8 h solution.
-    # Each iteration solves the SRIF for the step in symmetry-chart coordinates theta (delta
-    # along g_delta + the slice), x += to_deviation(theta), so that the step follows the valley
-    # (in Cartesian coordinates Gauss-Newton crawls along it). The step is halved until it
-    # lowers the exact MAP cost (BatchLSQ.gn_with_stm). The chart is used here whatever
-    # USE_SYMMETRY_CHART (only a parametrization of the step: same MAP and covariance).
+    # on the full arc does not converge (full steps diverge; with step halving it stalls at a
+    # MAP cost ~1e8): each arc of STAGE1_ARCS_H starts from the solution of the previous one,
+    # with the priors kept centered on x0_ref. The step is the SRIF one (Cartesian), halved until
+    # it lowers the exact MAP cost (BatchLSQ.gn_with_stm); full steps diverge already on the 2 h
+    # arc.
     print(f"\n[Stage 1] Batch {BATCH_SOLVER.upper()} (first-order STMs, Gauss-Newton iterations) on growing arcs...")
     x0_ref1 = x0_ref.copy()
     t_batch = time.perf_counter()
@@ -618,7 +692,6 @@ if __name__ == "__main__":
             method=ivp["method"],
             verbose=True,
             solver=BATCH_SOLVER,
-            make_chart=lambda x: SymmetryChart(x, pole_i),
         )
         print(f"[Stage 1] exact MAP cost on the arc: {exact_map_cost_many(x0_ref1, k)[0]:.6f}")
 
@@ -645,9 +718,9 @@ if __name__ == "__main__":
     stts_ref6 = {k: np.asarray(v)[:, :6] for k, v in stts_ref.items()}  # r, v rows only
 
     sym = SymmetryChart(x0_ref1, pole_i)  # always used for the diagnostics
-    chart = sym if USE_SYMMETRY_CHART else IdentityChart(x0_ref1)
+    chart = sym if USE_SYMMETRY_CHART and not USE_VALLEY_MAP else IdentityChart(x0_ref1)
     print(
-        f"[Chart] {'symmetry chart' if USE_SYMMETRY_CHART else 'identity (plain STT)'}; "
+        f"[Chart] {'none (valley map, exact likelihood)' if USE_VALLEY_MAP else 'symmetry chart' if USE_SYMMETRY_CHART else 'identity (plain STT)'}; "
         f"distance of r0 from the spin axis rho_ref = {sym.rho_ref:.4f} km"
     )
 
@@ -659,6 +732,34 @@ if __name__ == "__main__":
         """Doppler residuals of chart coordinates theta: STT on the slice, rotated back."""
         x6 = chart.rotate(stt_trajectory(chart.slice_deviation(theta)), chart.angle(theta))
         return isl_residuals(x6, orex_state, y_obs, sigma, obs_weights)
+
+    _exact_failed = {}  # failed exact solves (--valley): count, residual width
+
+    def residuals_exact_many(DX):
+        """
+        Exact Doppler residuals (n, 2N) of deviations DX (n, 12) about ref1 (one stacked solve).
+
+        A failed solve (e.g. a proposal whose trajectory hits the body) is bisected; the rows
+        that fail alone get NaN residuals (log p = -inf in log_posterior_batch).
+        """
+        DX = np.atleast_2d(DX)
+        try:
+            traj = gravity1.propagate_many(x0_ref1 + DX, tau, **ivp)
+        except RuntimeError:
+            if DX.shape[0] > 1:
+                k = DX.shape[0] // 2
+                return np.vstack([residuals_exact_many(DX[:k]), residuals_exact_many(DX[k:])])
+            if "n_res" not in _exact_failed:
+                _exact_failed["n_res"] = residuals_exact_many(np.zeros((1, 12))).shape[1]
+            _exact_failed["n"] = _exact_failed.get("n", 0) + 1
+            return np.full((1, _exact_failed["n_res"]), np.nan)
+        return isl_residuals(traj, orex_state, y_obs, sigma, obs_weights)
+
+    if USE_VALLEY_MAP:  # no surrogate: theta = dx, exact likelihood
+
+        def residuals_normalized(theta):
+            """Exact Doppler residuals of dx = theta (nonlinear propagation)."""
+            return residuals_exact_many(theta)[0]
 
     def chi2_plain_stt(dx):
         return float(np.sum(isl_residuals(stt_trajectory(dx), orex_state, y_obs, sigma, obs_weights) ** 2))
@@ -712,6 +813,30 @@ if __name__ == "__main__":
     J_inv = np.linalg.inv(J_chart)
     P_theta = J_inv @ cov1 @ J_inv.T
     model.setup_whitening(cov=0.5 * (P_theta + P_theta.T))
+    if USE_VALLEY_MAP:
+        # Exact likelihood, vectorized over the walkers; valley map along the batch's
+        # least-determined position direction (no symmetry used), profiled on the exact posterior
+        # (boxes of 2b: Gaussian stand-ins with their mean and sd; only the map's efficiency
+        # depends on them)
+        model.residuals_batch = residuals_exact_many
+        _, evec_v = np.linalg.eigh(cov1[:3, :3])
+        g_valley = np.zeros(12)
+        g_valley[:3] = evec_v[:, -1]
+        print(f"\n[Valley] direction g = {np.round(evec_v[:, -1], 3)} (position block of cov1)")
+        z_chk = np.random.default_rng(3).standard_normal((3, 12))
+        r_chk = model.whitened_residuals_batch(z_chk)
+        lp_chk = [model.log_prob_whitened(z) + 0.5 * float(r @ r) for z, r in zip(z_chk, r_chk)]
+        print(f"[Valley] -log p - |r|^2/2 at 3 points: spread {np.ptp(lp_chk):.2e} (0 for Gaussian priors)")
+        if not LOAD_CHAIN:
+            model.setup_valley_map(
+                g_valley,
+                residuals=lambda z: model.whitened_residuals_batch(z[None])[0],
+                residuals_batch=model.whitened_residuals_batch,
+                dh=VALLEY_DH,
+                dlogp_stop=VALLEY_DLOGP_STOP,
+                h_max=VALLEY_H_MAX,
+            )
+            n_samples, CHECK_EVERY, MAX_SAMPLES = VALLEY_N_SAMPLES, VALLEY_CHECK_EVERY, VALLEY_MAX_SAMPLES
     if LOAD_CHAIN:
         model.load_chain(LOAD_CHAIN)  # figures from a saved run (no sampling)
         burn_in, thin = model.burn_in, model.thin
@@ -729,10 +854,14 @@ if __name__ == "__main__":
             max_samples=MAX_SAMPLES,
             check_every=CHECK_EVERY,
             stranded_dlogp=STRANDED_DLOGP,
+            **(dict(use_optimize=False, vectorize=True, valley_start=True) if USE_VALLEY_MAP else {}),
         )
+        if USE_VALLEY_MAP:
+            print(f"[Run] exact solves that failed (log p = -inf, e.g. impact): {_exact_failed.get('n', 0)}")
         burn_in, thin = model.burn_in, model.thin
         model.save_chain(
             fig_dir / "chain.npz",
+            **(dict(use_valley_map=np.array(True), likelihood=np.array("exact")) if USE_VALLEY_MAP else {}),
             x0_ref1=x0_ref1,
             cov1=cov1,
             x0_true=x0_true,
@@ -787,9 +916,12 @@ if __name__ == "__main__":
     print(f"[Check] Propagating {idx.size} posterior samples exactly...")
     traj = gravity1.propagate_many(x0_ref1 + samples_dx[idx], tau, **ivp)
     c_exact = np.sum(isl_residuals(traj, orex_state, y_obs, sigma, obs_weights) ** 2, axis=-1)
-    c_used = np.array([np.sum(residuals_normalized(model.samples[i]) ** 2) for i in idx])
+    if USE_VALLEY_MAP:  # the sampled likelihood is the exact one
+        c_used = c_exact.copy()
+    else:
+        c_used = np.array([np.sum(residuals_normalized(model.samples[i]) ** 2) for i in idx])
     c_plain = np.array([chi2_plain_stt(samples_dx[i]) for i in idx])
-    for lab, c_s in (("sampled surrogate", c_used), ("plain STT", c_plain)):
+    for lab, c_s in (("sampled " + ("likelihood (exact)" if USE_VALLEY_MAP else "surrogate"), c_used), ("plain STT", c_plain)):
         dc = c_exact - c_s
         lw = -0.5 * (dc - dc.min())
         w = np.exp(lw - lw.max())
@@ -993,10 +1125,13 @@ if __name__ == "__main__":
     # figures
     dt_total = time.perf_counter() - T0_SCRIPT
     dt_mcmc = getattr(model, "run_wall_s", None)
+    dt_valley = getattr(model, "valley_build_s", None) if USE_VALLEY_MAP and not LOAD_CHAIN else None
     print(
         f"\n[Timing] total {dt_total:.0f} s ({dt_total / 3600:.2f} h): batch {dt_batch:.0f} s, "
-        f"Stage 2 {dt_stage2:.0f} s, MCMC sampling "
+        f"Stage 2 {dt_stage2:.0f} s, "
+        + (f"valley map {dt_valley:.0f} s, " if dt_valley is not None else "")
+        + "MCMC sampling "
         + (f"{dt_mcmc:.0f} s" if dt_mcmc is not None else "- (LOAD_CHAIN)")
-        + f", rest {dt_total - dt_batch - dt_stage2 - (dt_mcmc or 0.0):.0f} s"
+        + f", rest {dt_total - dt_batch - dt_stage2 - (dt_valley or 0.0) - (dt_mcmc or 0.0):.0f} s"
     )
     print(f"\n[Done] Results in {fig_dir}")

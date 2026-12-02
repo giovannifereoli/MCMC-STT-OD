@@ -1,0 +1,26 @@
+[GMM] Splitting 83456 posterior samples at the epoch and propagating to +48.00 h (observation arc 0-24.00 h)
+[GMM] weights: [0.03  0.029 0.028 0.026 0.025 0.024 0.024 0.024 0.024 0.024 0.023 0.022
+ 0.022 0.022 0.021 0.021 0.021 0.021 0.021 0.02  0.019 0.019 0.019 0.019
+ 0.019 0.018 0.018 0.018 0.017 0.017 0.017 0.017 0.016 0.016 0.016 0.016
+ 0.016 0.016 0.015 0.014 0.013 0.013 0.012 0.012 0.011 0.011 0.011 0.011
+ 0.01  0.01  0.009 0.009 0.009 0.008 0.007 0.007 0.005 0.005 0.004 0.004
+ 0.003 0.003 0.    0.   ]
+[MC] Propagating 1000 posterior samples exactly (one stacked solve)...
+[GMM] closest approach along the prediction: truth 0.341 km, MC samples 0.341 km (R_ref 0.29 km)
+
+[GMM] Position at +48.00 h, per-axis 1-sigma [m]:
+   MC             : [32.41 55.7  30.29]
+   GMM + STMs     : [33.21 56.26 30.57]
+[GMM] Mean offset from the MC mean [m]:
+   GMM + STMs     : [1.03 1.91 1.6 ]
+[GMM] Mean log-density of the MC positions: GMM 10.910
+[GMM] Truth at target: log p GMM 12.070
+[GMM] SRIF + STM at target (same metrics):
+   1-sigma [m]          : [27.73 54.27 28.52]
+   mean - MC mean [m]   : [-11.81 -10.99  -5.95]
+   mean log-density of the MC positions -187.672 (GMM - batch = +198.582 nats) | truth log p -18.897 | truth Mahalanobis 7.96
+[Figure] saved /private/tmp/claude-502/-Users-gife3672-Library-CloudStorage-OneDrive-UCB-O365-Academia-CU-PhD-Research-Codes-MCMC/3ae2933e-236b-4d7d-a467-2c53cf635646/scratchpad/shadow_c2a/results/case2a_bennu_popper_261201182142/fig_gmm_stm_propagation.pdf
+[Figure] saved /private/tmp/claude-502/-Users-gife3672-Library-CloudStorage-OneDrive-UCB-O365-Academia-CU-PhD-Research-Codes-MCMC/3ae2933e-236b-4d7d-a467-2c53cf635646/scratchpad/shadow_c2a/results/case2a_bennu_popper_261201182142/fig_gmm_stm_propagation_rtn.pdf
+[Figure] saved /private/tmp/claude-502/-Users-gife3672-Library-CloudStorage-OneDrive-UCB-O365-Academia-CU-PhD-Research-Codes-MCMC/3ae2933e-236b-4d7d-a467-2c53cf635646/scratchpad/shadow_c2a/results/case2a_bennu_popper_261201182142/fig_gmm_prediction_history.pdf
+
+[Timing] total 238 s (0.07 h): batch 45 s, Stage 2 0 s, MCMC sampling - (LOAD_CHAIN), rest 193 s

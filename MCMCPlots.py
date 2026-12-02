@@ -39,7 +39,7 @@ import matplotlib.colors as mcolors
 import matplotlib.pyplot as plt
 import matplotlib.ticker as mticker
 import numpy as np
-from matplotlib.legend_handler import HandlerLine2D, HandlerTuple
+from matplotlib.legend_handler import HandlerTuple
 from matplotlib.lines import Line2D
 from matplotlib.patches import Ellipse, Patch
 from matplotlib.ticker import MaxNLocator
@@ -2107,7 +2107,6 @@ def plot_corner(
     prior_name="Prior",
     prior_mixed=True,
     batch_fixed=None,
-    batch_fixed_label=None,
 ):
     """
     Corner plot of the posterior against the batch covariance and the truth (square, TXT_W).
@@ -2199,9 +2198,8 @@ def plot_corner(
         a point mass in them: a vermillion line on their diagonal, and on the panels that pair
         one with a batch-estimated parameter its 1/2/3-sigma ellipses collapse to a segment at
         the fixed value, with ticks at +/-1, 2, 3 sigma (and the batch estimate if
-        show_batch_mean). Own legend entry. Off by default.
-    batch_fixed_label : str, optional
-        Legend entry of batch_fixed (default: BATCH_LABEL + ", Fixed Value").
+        show_batch_mean). No own legend entry: the batch one (same color) covers it.
+        Off by default.
 
     Returns
     -------
@@ -2584,11 +2582,6 @@ def plot_corner(
         k = 2 if bc is not None else 1
         handles.insert(k, Line2D([], [], ls="none", ms=4.5, **square))
         leg_labels.insert(k, f"{BATCH_LABEL} Estimate")
-    h_fixed = None
-    if fixed:  # after the batch entries: a line with ticks, as on the batch x fixed panels
-        h_fixed = Line2D([], [], color=C_BATCH, lw=0.9, marker="|", ms=5, mew=0.9)
-        handles.insert(3 if show_bm else 2, h_fixed)
-        leg_labels.insert(3 if show_bm else 2, batch_fixed_label or f"{BATCH_LABEL}, Fixed Value")
     if mp is not None:
         handles.insert(1, Line2D([], [], color=C_POST, lw=0.9, ls="--", ms=5, **diamond))
         leg_labels.insert(1, "Posterior Mode (MAP)")
@@ -2601,8 +2594,7 @@ def plot_corner(
         bbox_to_anchor=(corner_box.x1, corner_box.y1),
         bbox_transform=fig.transFigure,
         fontsize=8,
-        handler_map={tuple: HandlerTuple(ndivide=None, pad=0.0)}
-        | ({h_fixed: HandlerLine2D(numpoints=3)} if h_fixed is not None else {}),
+        handler_map={tuple: HandlerTuple(ndivide=None, pad=0.0)},
         handlelength=3.0,
         handleheight=1.0,
         labelspacing=0.6,
@@ -3001,6 +2993,21 @@ def _ellipse_2d(mean2, cov2, radius, n=181):
     )
 
 
+def _mass_tag(probs):
+    r"""
+    Legend tag of nested 2-D regions with masses `probs` (ascending).
+
+    "($1\sigma$, $2\sigma$, $3\sigma$)" when every mass is a 2-D k-sigma mass 1 - exp(-k^2/2)
+    (to 5e-4, so the corner plots' rounded 0.393, 0.865, 0.989 count), else
+    "(50, 90, 99$\%$ HDR)".
+    """
+    probs = np.atleast_1d(np.asarray(probs, dtype=float))
+    k = np.round(np.sqrt(-2.0 * np.log1p(-probs)))
+    if np.all(k >= 1) and np.allclose(probs, 1.0 - np.exp(-0.5 * k**2), rtol=0.0, atol=5e-4):
+        return "(" + ", ".join(rf"${int(v)}\sigma$" for v in k) + ")"
+    return "(" + ", ".join(f"{100 * p:g}" for p in probs) + r"$\%$ HDR)"
+
+
 def plot_gmm_propagation(
     panels,
     prob=0.99,
@@ -3016,11 +3023,14 @@ def plot_gmm_propagation(
 
     One row per panel dict (e.g. only the target epoch, or row 0 at the epoch and row 1 at the
     target epoch), drawn in m relative to its center: the MC cloud (grey), every GMM
-    component's ellipse, the GMM highest-density region holding `prob` of the mass (level from mixture draws), optionally
-    the SRIF Gaussian's ellipse with the same mass (dash-dot bluish green) and the truth
-    (star). Full text width. Axis limits cover the MC cloud, the 0.1-99.9 % mixture
-    percentiles, the GMM region (whose thin, dense components may reach past them), the
-    SRIF ellipse and the truth.
+    component's ellipse, the GMM highest-density region(s) holding `prob` of the mass (levels
+    from mixture draws), optionally the SRIF Gaussian's ellipse(s) with the same mass (dash-dot
+    bluish green) and the truth (star). With several masses the GMM regions are nested, each
+    outlined and filled with translucent blue (darker toward the core) drawn over the MC cloud,
+    so the samples stay visible. Full text width. Axis
+    limits cover the MC cloud, the 0.1-99.9 % mixture percentiles, the outermost GMM region
+    (whose thin, dense components may reach past them), the outermost SRIF ellipse and the
+    truth.
 
     Parameters
     ----------
@@ -3029,10 +3039,12 @@ def plot_gmm_propagation(
         positions; "gmm" (GMM.GMM of the position); "truth" (3,); "center" (3,), e.g. the
         MC mean; "title" (str). Optional "batch" (GMM.GMM, K = 1): the propagated batch
         least-squares Gaussian.
-    prob : float
-        Probability mass of the ellipses and of the GMM region.
+    prob : float or sequence of float
+        Probability mass of the ellipses and of the GMM region, or several masses for nested
+        regions (e.g. 1 - exp(-k^2/2), k = 1, 2, 3: the 2-D 1, 2, 3 sigma regions, labelled
+        so in the legend). The component ellipses use the largest mass.
     n_draw : int
-        Mixture draws used to find the density level of the GMM region.
+        Mixture draws used to find the density levels of the GMM regions.
     seed : int
         Seed of those draws.
     name : str
@@ -3050,8 +3062,17 @@ def plot_gmm_propagation(
     Path
         The saved PDF.
     """
-    r_ell = np.sqrt(chi2.ppf(prob, 2))
-    pct = rf"{100 * prob:g}$\%$"
+    probs = np.sort(np.atleast_1d(np.asarray(prob, dtype=float)))
+    if probs.size == 0 or np.any((probs <= 0.0) | (probs >= 1.0)):
+        raise ValueError(f"prob: every mass must be in (0, 1), got {prob}")
+    multi = probs.size > 1
+    r_ell = np.sqrt(chi2.ppf(probs[-1], 2))  # outermost mass (components, axis limits)
+    r_in = np.sqrt(chi2.ppf(probs[:-1], 2))  # inner SRIF ellipses
+    lev_tag = _mass_tag(probs)
+    # nested GMM regions, outermost first: translucent blue, darker toward the core, drawn over
+    # the MC cloud so the samples show through (opaque corner tints would hide them)
+    fills = [mcolors.to_rgba(C_POST, a) for a in np.linspace(0.10, 0.42, probs.size)]
+    lw_b = 0.9 if multi else 1.1  # SRIF ellipses
     pairs = [(0, 1), (0, 2), (1, 2)]
     names = (
         [r"$\delta x$ [m]", r"$\delta y$ [m]", r"$\delta z$ [m]"]
@@ -3092,7 +3113,9 @@ def plot_gmm_propagation(
                 eb = _ellipse_2d(mub[ix], Pb[np.ix_(ix, ix)], r_ell)
                 ext_lo.append(eb.min(1))
                 ext_hi.append(eb.max(1))
-            level = np.quantile(np.exp(g2.logpdf(draws[:, ix])), 1.0 - prob)
+            # density level of each mass (descending: probs ascend); levels[-1] the outermost
+            levels = np.quantile(np.exp(g2.logpdf(draws[:, ix])), 1.0 - probs)
+            level = levels[-1]
             # a thin, dense component carries the HDR past the draws' percentiles: add the
             # extent of its contour, on a grid widened until the region closes inside it
             blo = np.min(ext_lo, axis=0)
@@ -3143,12 +3166,24 @@ def plot_gmm_propagation(
             )
             grid = np.column_stack([gx.ravel(), gy.ravel()])
             dens = np.exp(g2.logpdf(grid)).reshape(gx.shape)
-            ax.contour(
-                gx, gy, dens, levels=[level], colors=C_POST, linewidths=1.3, zorder=3
-            )
+            if multi:
+                lv = levels[::-1]  # ascending density
+                lvf = np.r_[lv, max(dens.max(), lv[-1]) * 1.0001]
+                if np.all(np.diff(lvf) > 0):
+                    ax.contourf(gx, gy, dens, levels=lvf, colors=fills, zorder=2.5)
+                ax.contour(
+                    gx, gy, dens, levels=lv, colors=C_POST, linewidths=0.8, zorder=3
+                )
+            else:
+                ax.contour(
+                    gx, gy, dens, levels=[level], colors=C_POST, linewidths=1.3, zorder=3
+                )
 
             if "batch" in pnl:
-                ax.plot(eb[0], eb[1], color=C_LSQ, lw=1.1, ls="-.", zorder=4)
+                for r in r_in:
+                    e = _ellipse_2d(mub[ix], Pb[np.ix_(ix, ix)], r)
+                    ax.plot(e[0], e[1], color=C_LSQ, lw=lw_b, ls="-.", zorder=4)
+                ax.plot(eb[0], eb[1], color=C_LSQ, lw=lw_b, ls="-.", zorder=4)
             ax.plot(
                 tr[i],
                 tr[j],
@@ -3169,65 +3204,52 @@ def plot_gmm_propagation(
             ax.set_title(f"({'abcdef'[3 * row + col]})", loc="left")
         sub[row].suptitle(pnl["title"], fontsize=8)
 
+    n_comp = panels[0]["gmm"].n_components
     handles = [
-        Line2D([], [], ls="none", marker="o", ms=3, color=C_MC, label="Monte Carlo"),
-        Line2D(
-            [],
-            [],
-            color=C_POST,
-            lw=0.45,
-            alpha=0.7,
-            label=f"GMM Components + STMs ({pct} HDR)",
+        Line2D([], [], ls="none", marker="o", ms=3, color=C_MC),
+        Line2D([], [], color=C_POST, lw=0.45, alpha=0.7),
+        (
+            tuple(Patch(facecolor=f, edgecolor=C_POST, lw=0.6) for f in fills[::-1])
+            if multi
+            else Line2D([], [], color=C_POST, lw=1.3)
         ),
-        Line2D([], [], color=C_POST, lw=1.3, label=f"GMM Mixture + STMs ({pct} HDR)"),
-        Line2D(
-            [],
-            [],
-            ls="none",
-            marker="*",
-            ms=7.5,
-            mfc=C_TRUTH,
-            mec="white",
-            mew=0.5,
-            label="Truth",
-        ),
+        Line2D([], [], ls="none", marker="*", ms=7.5, mfc=C_TRUTH, mec="white", mew=0.5),
+    ]
+    labels = [
+        "Monte Carlo",
+        f"{n_comp} GMM Components + STMs {_mass_tag(probs[-1:])}",
+        f"{n_comp}-Component GMM + STMs {lev_tag}",
+        "Truth",
     ]
     if has_batch:
-        handles.insert(
-            3,
-            Line2D(
-                [],
-                [],
-                color=C_LSQ,
-                lw=1.1,
-                ls="-.",
-                label=f"{BATCH_LABEL} + STM ({pct} HDR)",
-            ),
-        )
+        handles.insert(3, Line2D([], [], color=C_LSQ, lw=lw_b, ls="-."))
+        labels.insert(3, f"{BATCH_LABEL} + STM {lev_tag}")
     if not show_components:
-        handles.pop(1)
+        del handles[1], labels[1]
     if not show_mc:
-        handles.pop(0)
+        del handles[0], labels[0]
     fig.legend(
-        handles=handles,
+        handles,
+        labels,
         loc="outside upper center",
         ncol=3 if len(handles) >= 5 else len(handles),
         columnspacing=1.0,
+        handler_map={tuple: HandlerTuple(ndivide=None, pad=0.0)},
     )
     return save_figure(fig, name)
 
 
 def plot_prediction_history(
-    t_hr, hist, t_obs_end_hr, name="fig_gmm_prediction_history"
+    t_hr, hist, t_obs_end_hr, name="fig_gmm_prediction_history", conf=0.95
 ):
     """
-    Position uncertainty and Monte Carlo log-density vs time: GMM vs SRIF Gaussian.
+    Position NEES of the truth vs time: Monte Carlo, GMM and SRIF Gaussian predictions.
 
-    (a) sqrt(trace P_rr) [m] on a log scale: Monte Carlo (thick grey), GMM + STMs (blue) and,
-    if hist holds the SRIF Gaussian (sig_batch, ll_batch), SRIF + STM (dash-dot
-    bluish green). (b) Mean log-density of the MC positions [nats], GMM minus SRIF
-    Gaussian (> 0: the GMM fits the MC cloud better); without the batch, the GMM's own mean
-    log-density. The observation arc is shaded and labelled; (a) gets headroom so the
+    NEES = e^T P^-1 e, e = r_true - m, with (m, P) the position mean and covariance of each
+    prediction: Monte Carlo sample moments (thick grey), the moment-matched GMM + STMs (blue)
+    and, if hist holds it, SRIF + STM (dash-dot bluish green). A consistent prediction gives
+    a chi-square variable with 3 degrees of freedom: the dotted lines bound its two-sided conf
+    interval. Log scale; the observation arc is shaded and labelled, with headroom so the
     curves pass under the label. Single column.
 
     Parameters
@@ -3235,46 +3257,46 @@ def plot_prediction_history(
     t_hr : array_like, shape (N_t,)
         Output epochs [h].
     hist : dict
-        From GMM.position_prediction_history (km; plotted in m).
+        From GMM.position_prediction_history with the truth (nees_mc, nees_gmm and,
+        optionally, nees_batch).
     t_obs_end_hr : float
         End of the observation arc [h] (shaded from t_hr[0]).
     name : str
         File name of the PDF.
+    conf : float
+        Two-sided probability of the chi-square bounds.
 
     Returns
     -------
     Path
         The saved PDF.
     """
-    fig, (ax0, ax1) = plt.subplots(
-        2,
-        1,
-        figsize=(COL_W, 3.3),
-        sharex=True,
-        layout="constrained",
-        gridspec_kw=dict(height_ratios=(1.35, 1.0)),
-    )
-    for ax in (ax0, ax1):
-        ax.axvspan(t_hr[0], t_obs_end_hr, color=C_SPAN, lw=0, zorder=0)
-        ax.set_xlim(t_hr[0], t_hr[-1])
-    centred = (t_obs_end_hr - t_hr[0]) >= 0.3 * (t_hr[-1] - t_hr[0])
+    if "nees_gmm" not in hist:
+        raise ValueError("hist has no NEES: call position_prediction_history with truth=...")
+    t = np.asarray(t_hr, dtype=float)
+    fig, ax = plt.subplots(figsize=(COL_W, 2.2), layout="constrained")
+    ax.axvspan(t[0], t_obs_end_hr, color=C_SPAN, lw=0, zorder=0)
+    ax.set_xlim(t[0], t[-1])
+    span = t[-1] - t[0]
+    centred = (t_obs_end_hr - t[0]) >= 0.3 * span
     if centred:
-        ax0.text(
-            0.5 * (t_hr[0] + t_obs_end_hr),
+        ax.text(
+            0.5 * (t[0] + t_obs_end_hr),
             0.96,
             "Observation arc",
             color="0.3",
             fontsize=7,
             ha="center",
             va="top",
-            transform=ax0.get_xaxis_transform(),
+            transform=ax.get_xaxis_transform(),
         )
+        under = np.abs(t - 0.5 * (t[0] + t_obs_end_hr)) <= 0.16 * span
     else:
         # arc too short to hold the label: put it to the right, arrow back to the arc
-        ax0.annotate(
+        ax.annotate(
             "Observation arc",
             xy=(t_obs_end_hr, 0.9),
-            xycoords=ax0.get_xaxis_transform(),
+            xycoords=ax.get_xaxis_transform(),
             xytext=(12, 0),
             textcoords="offset points",
             color="0.3",
@@ -3283,71 +3305,51 @@ def plot_prediction_history(
             va="center",
             arrowprops=dict(arrowstyle="->", color="0.3", lw=0.6, shrinkA=1, shrinkB=0),
         )
-
-    ax0.plot(
-        t_hr,
-        hist["sig_mc"] * 1e3,
-        color="0.78",
-        lw=3.2,
-        solid_capstyle="round",
-        label="Monte Carlo",
-        zorder=2,
-    )
-    ax0.plot(
-        t_hr, hist["sig_gmm"] * 1e3, color=C_POST, lw=1.2, label="GMM + STMs", zorder=3
-    )
-    has_batch = "sig_batch" in hist
-    if has_batch:
-        ax0.plot(
-            t_hr,
-            hist["sig_batch"] * 1e3,
-            color=C_LSQ,
-            lw=1.2,
-            ls="-.",
-            label=f"{BATCH_LABEL} + STM",
-            zorder=4,
-        )
-    ax0.set_ylabel(r"$\sqrt{\mathrm{tr}(P_{rr})}$ [m]")
-    ax0.set_yscale("log")
-    # Headroom for the arc label (top ~12 % of the axis): under it, the curves stay below
-    # 80 % of the log axis
-    t = np.asarray(t_hr, dtype=float)
-    span = t[-1] - t[0]
-    if centred:
-        mid = 0.5 * (t[0] + t_obs_end_hr)
-        under = np.abs(t - mid) <= 0.16 * span
-    else:
         under = (t >= t_obs_end_hr) & (t <= t_obs_end_hr + 0.4 * span)
-    sig = ["sig_mc", "sig_gmm"] + (["sig_batch"] if has_batch else [])
+
+    lines = [
+        (
+            "nees_mc",
+            dict(color="0.78", lw=3.2, solid_capstyle="round", label="Monte Carlo", zorder=2),
+        ),
+        (
+            "nees_gmm",
+            dict(color=C_POST, lw=1.2, label="GMM + STMs", zorder=3),
+        ),
+    ]
+    if "nees_batch" in hist:
+        lab_b = f"{BATCH_LABEL} + STM"
+        lines.append(("nees_batch", dict(color=C_LSQ, lw=1.2, ls="-.", label=lab_b, zorder=4)))
+    for key, kw in lines:
+        ax.plot(t, hist[key], **kw)
+    lo, hi = chi2.ppf([0.5 * (1.0 - conf), 0.5 * (1.0 + conf)], 3)
+    for k, y in enumerate((lo, hi)):
+        ax.axhline(
+            y,
+            color="0.45",
+            lw=0.8,
+            ls=":",
+            zorder=1,
+            label=rf"{100 * conf:g}$\%$ $\chi^2_3$ Bounds" if k == 0 else None,
+        )
+    ax.set_yscale("log")
+    # headroom for the arc label (top ~12 % of the axis): under it, the curves stay below
+    # 80 % of the log axis
     if np.any(under):
-        y_top = 1e3 * max(np.max(np.asarray(hist[k])[under]) for k in sig)
-        b, top = ax0.get_ylim()
+        y_top = max(np.max(np.asarray(hist[k])[under]) for k, _ in lines)
+        b, top = ax.get_ylim()
         top_need = b * (y_top / b) ** (1.0 / 0.80)
         if top_need > top:
-            ax0.set_ylim(b, top_need)
-    ax0.yaxis.set_major_locator(mticker.LogLocator(base=10.0, subs=(1.0, 2.0, 5.0)))
-    ax0.yaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f"{v:g}"))
-    ax0.yaxis.set_minor_formatter(mticker.NullFormatter())
-    ax0.set_title("(a) Position Uncertainty", loc="left")
-
-    if has_batch:
-        ax1.axhline(0.0, color="0.45", lw=0.6)
-        ax1.plot(t_hr, hist["ll_gmm"] - hist["ll_batch"], color=C_POST, lw=1.2)
-        ax1.set_ylabel(r"$\Delta \overline{\log p}$ [nats]")
-        ax1.set_title(
-            r"(b) Mean Log-Density of MC Positions, GMM $-$ " + BATCH_LABEL, loc="left"
-        )
-    else:
-        ax1.plot(t_hr, hist["ll_gmm"], color=C_POST, lw=1.2)
-        ax1.set_ylabel(r"$\overline{\log p}$ [nats]")
-        ax1.set_title(r"(b) Mean Log-Density of MC Positions, GMM", loc="left")
-    ax1.set_xlabel("Time since Epoch [h]")
-
+            ax.set_ylim(b, top_need)
+    ax.yaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f"{v:g}"))
+    ax.yaxis.set_minor_formatter(mticker.NullFormatter())
+    ax.set_ylabel("Position NEES [-]")
+    ax.set_xlabel("Time since Epoch [h]")
     fig.legend(
         loc="outside upper center",
-        ncol=3 if has_batch else 2,
+        ncol=2,
         columnspacing=0.8,
-        handlelength=1.5,
+        handlelength=1.8,
     )
     return save_figure(fig, name)
 

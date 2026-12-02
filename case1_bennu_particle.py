@@ -16,6 +16,9 @@ Usage
     python case1_bennu_particle.py 1a --post results/case1a_bennu_particle_stt2_<stamp>
     # walkers in valley-straightening coordinates (same posterior; folder suffix _valley):
     python case1_bennu_particle.py 1a --valley
+    # Case 1a with third-order STTs (not a paper case: the STT-3 row of case1_comparison.py
+    # --stt3; results in case1a_bennu_particle_stt3_<stamp>):
+    python case1_bennu_particle.py 1a --stt-order 3
 
 Cases
 -----
@@ -23,6 +26,12 @@ Cases
       B_2 tensors take ~17 min). The posterior is a curved, two-lobed
       valley in launch height and out-of-plane speed (h0, vh0): one lobe at the batch, one at
       the truth. Results in results/case1a_bennu_particle_stt2_<stamp>/.
+      --stt-order K (K >= 3) raises the order of the Stage 2 STTs (truth, data and batch are
+      the same): the symbolic 12-D tensors of generate_stt_functions_bennu_deg2 are out of
+      reach beyond order 2, so the STTs come from Degree2Gravity (extra/scenario_ISL_SH2.py, as
+      in Case 2; the same field in Cartesian form, body-frame derivatives in the 9 field
+      variables), and the likelihood (SttPositionResiduals) contracts the position rows of
+      the STTs one slot at a time. Results in results/case1a_bennu_particle_stt<K>_<stamp>/.
 1b  : STMs only. One STM about ref1 gives positions affine in the deviation, hence a single
       Gaussian lobe (the "stm" run). The bank (StmBankResiduals) holds BANK_SMAX / BANK_DS
       anchors on each side of ref1 along the batch's least-determined position direction
@@ -59,7 +68,8 @@ Design (redone 2026-11-26 in the SPICE frame IAU_BENNU)
   seed pairs in case1_seed_mc.py), picked among the seeds whose linearized cost profile along h0
   has two minima about 2.5 apart, so that the batch stops in the far one.
 - Batch: full rank (rank_cutoff=False), Gauss-Newton with step halving (the BatchLSQ default,
-  as in Case 2). With C21 = S21 = 0 the degree-2 field is symmetric about the equator; the cost
+  as in Cases 2 and 3), on the full arc: it converges without the growing arcs of Cases 2 and 3.
+  With C21 = S21 = 0 the degree-2 field is symmetric about the equator; the cost
   along h0 is a valley with the best fit at h0 = -6.2 m (cost 34.30) and a shallow minimum at
   h0 = +25.7 m, where the batch lands (cost 36.80, 2.50 above; the linearized profile puts it
   2.45 above).
@@ -138,6 +148,7 @@ Units:
 # and call `propagate_state` or `propagate_state_stm_only` instead of `propagate`.
 
 
+import math
 import os
 import shutil
 import sys
@@ -765,6 +776,53 @@ class StmBankResiduals:
 
 
 # ============================================================
+# Case 1a, --stt-order >= 3: STT likelihood on the position rows
+# ============================================================
+
+
+class SttPositionResiduals:
+    """
+    Normalized RA/Dec residuals from the STTs of any order about ref1 (Case 1a with
+    --stt-order >= 3). Picklable.
+
+    r(t) = r_ref1(t) + sum_k (1/k!) T_k[:, :3](delta0, ..., delta0): the position rows of
+    STTPropagatorND.propagate_deviation, contracted one slot at a time (matmul), ~20x faster
+    than its einsum at order 3 (1 ms per evaluation). RA/Dec are exact functions of r(t), as
+    in the order-2 likelihood.
+    """
+
+    def __init__(self, r_ref, stts, y_obs, sc_pos, sigma, obs_weights):
+        self.r_ref = np.asarray(r_ref, dtype=float)  # (T, 3)
+        # Position rows of T_1 ... T_K: (T, 3, 12, ..., 12)
+        self.T = [np.ascontiguousarray(stts[k][:, :3]) for k in sorted(stts)]
+        self.fact = [float(math.factorial(k)) for k in sorted(stts)]
+        self.y_obs = np.asarray(y_obs, dtype=float)
+        self.sc_pos = np.asarray(sc_pos, dtype=float)
+        self.w = np.empty_like(self.y_obs)
+        self.w[0::2], self.w[1::2] = sigma
+        self.obs_weights = np.asarray(obs_weights, dtype=float)
+
+    def positions(self, delta0):
+        delta0 = np.asarray(delta0, dtype=float).reshape(-1)[:12]
+        r = self.r_ref.copy()
+        for k, (T, f) in enumerate(zip(self.T, self.fact), start=1):
+            a = T
+            for _ in range(k):
+                a = a @ delta0  # contract the last slot
+            r += a / f
+        return r
+
+    def __call__(self, delta0):
+        ra_model, dec_model, _, _ = radec_and_partials_from_los(
+            self.positions(delta0) - self.sc_pos
+        )
+        res = np.empty_like(self.y_obs)
+        res[0::2] = wrap_to_pi(self.y_obs[0::2] - ra_model)
+        res[1::2] = self.y_obs[1::2] - dec_model
+        return (res / self.w) * self.obs_weights
+
+
+# ============================================================
 # MAIN SCRIPT
 # ============================================================
 
@@ -790,13 +848,23 @@ if __name__ == "__main__":
         "batch's least-determined position direction; same posterior, stretch move); adds "
         "_valley to the results folder",
     )
+    ap.add_argument(
+        "--stt-order",
+        type=int,
+        default=2,
+        metavar="K",
+        help="Case 1a only: order of the Stage 2 STTs (default 2; K >= 3 from Degree2Gravity, "
+        "results folder case1a_bennu_particle_stt<K>)",
+    )
     args = ap.parse_args()
+    if args.stt_order != 2 and (args.case != "1a" or args.stt_order < 2):
+        ap.error("--stt-order: Case 1a only, K >= 2")
     T0_SCRIPT = time.perf_counter()  # [Timing] summary at the end (run.log)
     CASE = args.case
     # results folder and fig_corner_rtn_<TAG>
-    TAG = {"1a": "stt2", "1b": "stmbank", "stm": "stm"}[CASE]
+    TAG = {"1a": f"stt{args.stt_order}", "1b": "stmbank", "stm": "stm"}[CASE]
     RUN_NAME = {
-        "1a": "case1a_bennu_particle_stt2",
+        "1a": f"case1a_bennu_particle_stt{args.stt_order}",
         "1b": "case1b_bennu_particle_stmbank",
         "stm": "case1_bennu_particle_stm",
     }[CASE]
@@ -826,10 +894,10 @@ if __name__ == "__main__":
     # Bennu spin + pole truth: the IAU model of the PCK (bennu_v17.tpc) about et0, set after the
     # kernels are loaded (alpha_true, delta_true, omega_true, w0_true)
 
-    # Dynamics / STT order. Case 1a: order 2 for the Stage 2 STTs (MCMC likelihood) only;
-    # truth, data and batch stay on a first-order propagator (propagator1 below). Cases 1b and
-    # stm are first order throughout.
-    stt_order = 2 if CASE == "1a" else 1
+    # Dynamics / STT order. Case 1a: order 2 (--stt-order) for the Stage 2 STTs (MCMC
+    # likelihood) only; truth, data and batch stay on a first-order propagator (propagator1
+    # below). Cases 1b and stm are first order throughout.
+    stt_order = args.stt_order if CASE == "1a" else 1
 
     # Case 1b bank of STMs: anchors at s = -BANK_SMAX, ..., +BANK_SMAX batch sigmas, step
     # BANK_DS, along the batch's least-determined position direction (21 STMs)
@@ -935,7 +1003,7 @@ if __name__ == "__main__":
     )
     print(
         f"[Case] {CASE}: n_obs = {n_obs}, MCMC likelihood = "
-        f"{dict(stt2='second-order STT', stmbank='bank of STMs', stm='single STM')[TAG]}"
+        f"{dict(stt2='second-order STT', stmbank='bank of STMs', stm='single STM').get(TAG, f'order-{stt_order} STT')}"
     )
     print(f"[Figures] -> {fig_dir}")
 
@@ -1022,8 +1090,10 @@ if __name__ == "__main__":
     # --------------------------
     # Build STT functions + propagator (must accept t argument)
     # --------------------------
+    # Order >= 3 (--stt-order): the symbolic 12-D tensors are out of reach (B_3 has 12^4
+    # entries): f and A only here (identical at any order), the Stage 2 STTs from Degree2Gravity
     f_func, A_func, B_funcs = generate_stt_functions_bennu_deg2(
-        order=stt_order,
+        order=stt_order if stt_order <= 2 else 1,
         R_ref_km=R_ref,
         alpha_rad=alpha_true,
         delta_rad=delta_true,
@@ -1031,9 +1101,23 @@ if __name__ == "__main__":
         w0_rad=w0_true,
     )
 
-    propagator = STTPropagatorND(
-        order=stt_order, f_func=f_func, A_func=A_func, B_funcs=B_funcs, n=12
-    )
+    if stt_order <= 2:
+        propagator = STTPropagatorND(
+            order=stt_order, f_func=f_func, A_func=A_func, B_funcs=B_funcs, n=12
+        )
+    else:
+        from extra.scenario_ISL_SH2 import Degree2Gravity
+
+        gravity_k = Degree2Gravity(
+            R_ref, alpha_true, delta_true, omega_true, w0=w0_true, max_order=stt_order
+        )
+        propagator = STTPropagatorND(
+            order=stt_order,
+            f_func=gravity_k.f_func,
+            A_func=gravity_k.A_func,
+            B_funcs={k: gravity_k.B(k) for k in range(2, stt_order + 1)},
+            n=12,
+        )
     # First-order propagator for the truth, the batch and the Case 1b bank: the data and the
     # batch are identical in all three cases
     propagator1 = STTPropagatorND(
@@ -1307,6 +1391,11 @@ if __name__ == "__main__":
             # Apply visibility weighting
             return (res / w) * obs_weights
 
+        if stt_order >= 3:  # --stt-order: the same expansion on the position rows, slot by slot
+            residuals_normalized = SttPositionResiduals(
+                r_ref1, stts_ref, y_obs, sc_state[:, :3], (sigma_ra, sigma_dec), obs_weights
+            )
+
     # --------------------------
     # Chi2 at ref1
     # --------------------------
@@ -1389,6 +1478,11 @@ if __name__ == "__main__":
             check_every=CHECK_EVERY,
             stranded_dlogp=STRANDED_DLOGP,
             use_demoves=args.demoves,
+            # --stt-order >= 3: start the walkers at delta = 0 (the batch MAP, where the
+            # STT-2 Powell start ends to 1e-8) without Powell, whose bounded line searches
+            # across the cubic surrogate stop at a far point (log post -2.5e9) and leave the
+            # walkers on a spurious mode 13 km off (log post -12570 vs 126.8 at delta = 0)
+            use_optimize=stt_order <= 2,
         )
         burn_in, thin = model.burn_in, model.thin
         model.save_chain(fig_dir / "chain.npz")

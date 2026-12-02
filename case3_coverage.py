@@ -1,12 +1,13 @@
 """
 Case 3 coverage study: over random realizations of the Case 3 scenario (Doppler noise, state a
 priori and a-priori SH field all drawn afresh), how often the fixed-prior SRIF and the
-hierarchical posterior contain the truth, in the linear-Gaussian model of the Case 3 script
-(LinearGaussianHyper, which reproduces the Case 3 MCMC hyperposterior and offsets to ~0.2 sigma).
+hierarchical posterior contain the truth, in a linear-Gaussian model (LinearGaussianHyper below,
+which reproduces the Case 3 MCMC hyperposterior and offsets to ~0.2 sigma; until 2026-12-02 it
+also gave the Case 3 script its Stage 2, now the SRIF evidence of s).
 
-The paper's realization (noise 123, state a priori 42, SH a priori 33) is one draw, and its SH
-seed was chosen among the a-priori seeds (case3_bennu_popper_hierSH.py, Scenario). This script
-puts rates on the outcome instead.
+The paper's realization (noise 123, state a priori 42, SH a priori 33) is one draw; its SH seed
+was chosen only so that the fixed-prior SRIF passes the chi2 test (case3_bennu_popper_hierSH.py,
+Scenario). This script puts rates on the outcome.
 
 Usage
 -----
@@ -21,17 +22,19 @@ Usage
 
 Model
 -----
-Linear-Gaussian about the paper's loose SRIF x_lin = x0_ref1, with the data information of that
-SRIF, Ld = cov1^-1 - diag(1 / sigma_loose^2) (both from chain.npz). One realization:
-1. A priori: state x_ap[0:7] = x_true[0:7] - sigma_loose[0:7] z (as the Case 3 script), field
-   C_ap = C_true + SH_SIGMA_TRUE z' (z, z' ~ N(0, I)); loose C20 sigma 50 % of |C20_ap|.
+Linear-Gaussian about the paper's fixed-prior SRIF x_lin = x_fix, with the data information of
+that SRIF, Ld = cov_fix^-1 - diag(1 / sig_fix^2) (both from chain.npz; sig_fix = the Case 2
+priors of r0, v0, GM and sigma_fix on the five coefficients). One realization:
+1. A priori: state x_ap[0:7] = x_true[0:7] - sig_fix[0:7] z (as the Case 3 script, whose GM a
+   priori is the published 4.892 m^3/s^2 = one such draw at 0.12 %), field
+   C_ap = C_true + SH_SIGMA_TRUE z' (z, z' ~ N(0, I)).
 2. Data: information vector b = Ld (x_true - x_lin) + Ld^(1/2) xi, xi ~ N(0, I_12) (the part of
    the whitened noise the 12 parameters see). The data chi2 of an estimate x is
    q + |xi - Ld^(1/2) (x - x_true)|^2, with q ~ chi2(DOF) the rest of the noise.
-3. Loose SRIF: cov1_k = (Ld + diag(1 / sigma_loose^2))^-1,
-   x_ref1_k = x_lin + cov1_k (b + (x_ap - x_lin) / sigma_loose^2).
-4. Fixed-prior SRIF: the Gaussian LinearGaussianHyper.conditional(ln sigma_fix).
-   Hierarchical posterior: p(s | y) on a grid and x | s, y Gaussian (a scale mixture of
+3. Fixed-prior SRIF: cov_k = (Ld + diag(1 / sig_fix^2))^-1,
+   x_fix_k = x_lin + cov_k (b + (x_ap - x_lin) / sig_fix^2) (= LinearGaussianHyper.conditional
+   at ln sigma_fix).
+4. Hierarchical posterior: p(s | y) on a grid and x | s, y Gaussian (a scale mixture of
    N_MIX Gaussians over the grid range holding all but 1e-6 of the mass at each end).
 5. Truth: per parameter, the posterior probability below the truth (PIT); a central interval of
    level a contains the truth when |2 PIT - 1| < a. Jointly (12-D): the fixed-prior chi2(12)
@@ -77,9 +80,7 @@ from scipy.special import logsumexp
 from scipy.stats import beta, chi2, norm
 
 import MCMCPlots
-from case3_bennu_popper_hierSH import LinearGaussianHyper
 from extra.scenario_ISL_SH2 import _Tee
-from get_CS_unnormalized import bennu_10_10
 
 HERE = Path(__file__).resolve().parent
 SHOW_FIGS = False
@@ -87,16 +88,13 @@ SHOW_FIGS = False
 # Case 3 settings (as case3_bennu_popper_hierSH.py)
 SH_SIGMA_TRUE = 3e-4  # true sd of the a-priori error of each degree-2 coefficient
 SH_SIGMA_FACTOR = 10.0  # fixed prior sd = SH_SIGMA_TRUE / SH_SIGMA_FACTOR
-SIG_PRIOR_R = 0.1  # loose Stage-1 priors: km, km/s, fraction of GM, of |C20_ap|, C2m
+SIG_PRIOR_R = 0.1  # priors of r0, v0, GM: km, km/s, km^3/s^2 (as Case 3)
 SIG_PRIOR_V = 2e-5
-SIG_PRIOR_GM_FRAC = 0.05
-SIG_PRIOR_C20_FRAC = 0.5
-SIG_PRIOR_C2M = 3e-3
+SIG_PRIOR_GM = 0.006e-9  # 0.12 % (Scheeres et al. 2019)
 DOF = 89  # 101 Doppler measurements - 12 parameters
-LG_GRID_N = 2001  # hyperposterior grid (as the Case 3 script)
+LG_GRID_N = 2001  # hyperposterior grid
 LG_GRID_SPAN = (-6.0, 8.0)  # in hyperprior sigmas about ln sigma_fix
-CHI2_RED_REF1_PAPER = 0.915  # exact data chi2_red of the paper's loose SRIF (Case 3 run.log, [Compare])
-CHI2_RED_FIX_PAPER = 1.22  # and of its fixed-prior SRIF
+CHI2_RED_FIX_PAPER = 1.211  # exact data chi2_red of the paper's fixed-prior SRIF (Case 3 run.log, [Compare])
 
 # Study
 N_REAL = 2000
@@ -112,10 +110,148 @@ HIER_LABEL = "Hierarchical Posterior"
 FIX_LABEL = "SRIF, Fixed Prior"
 
 
-def loose_sigma(gm_true, cs_ap):
-    """Loose Stage-1 prior sigmas (12,) for the a-priori field cs_ap (as the Case 3 script)."""
-    return np.array([SIG_PRIOR_R] * 3 + [SIG_PRIOR_V] * 3
-                    + [SIG_PRIOR_GM_FRAC * gm_true, SIG_PRIOR_C20_FRAC * abs(cs_ap[0])] + [SIG_PRIOR_C2M] * 4)
+class LinearGaussianHyper:
+    """
+    Hyperposterior p(s | y) of the hierarchical model with a linear-Gaussian likelihood.
+
+    The data information is that of an SRIF with Gaussian priors N(x_ref, sigma_prior^2)
+    (Case 3: the fixed-prior SRIF): posterior covariance cov_b about its MAP x_b, so the data
+    alone give the information Ld = cov_b^-1 - diag(1 / sigma_prior^2) and the information
+    vector b = -(x_ref - x_b) / sigma_prior^2 (dx = 0 is the MAP). With the hierarchical prior
+    N(mu_h, diag(sigma_h(s)^2)), mu_h = [x_ref - x_b (state), C_ap - C_b],
+    sigma_h = [sigma_prior (state), sigma_g(j)], the evidence is Gaussian in closed form.
+    Everything runs in units of the SRIF sigmas (y = dx / sd, sd = sqrt diag cov_b), with
+    D = diag(lam^-1/2), lam = sd^2 / sigma_h^2, B = I + D Ld D and r = b - Ld mu:
+
+        log p(y | s) = -log|B| / 2 + (D r)^T B^-1 (D r) / 2 + const
+        E[y | s] = mu + D B^-1 D r,  cov[y | s] = D B^-1 D
+
+    (a rearrangement of the usual form without the large canceling terms of a tight prior).
+    With a tight SRIF prior (sigma_fix) Ld is the small difference of two large terms in the SH
+    block: the data information is ~1e-3 of the prior's in SRIF-sigma units, so a few digits are
+    lost (conditional(ln sigma_fix) returns the SRIF to ~1e-10 of its sigmas).
+
+    Parameters
+    ----------
+    cov_b : array_like, shape (12, 12)
+        SRIF covariance.
+    x_b, x_ref : array_like, shape (12,)
+        SRIF MAP and its a priori (mean of its priors).
+    sigma_prior : array_like, shape (12,)
+        SRIF prior sigmas.
+    c_ap : array_like, shape (5,)
+        A-priori SH coefficients (hierarchical prior mean).
+    group_of : array_like of int, shape (5,)
+    hyper_loc, hyper_scale : array_like, shape (n_groups,)
+        Gaussian hyperpriors of s.
+    """
+
+    def __init__(self, cov_b, x_b, x_ref, sigma_prior, c_ap, group_of, hyper_loc, hyper_scale):
+        cov_b = 0.5 * (np.asarray(cov_b, dtype=float) + np.asarray(cov_b, dtype=float).T)
+        sigma_prior = np.asarray(sigma_prior, dtype=float)
+        x_b = np.asarray(x_b, dtype=float)
+        self.sd = np.sqrt(np.diag(cov_b))
+        corr = cov_b / np.outer(self.sd, self.sd)
+        mu_b = np.asarray(x_ref, dtype=float) - x_b
+        Ld = np.linalg.inv(corr) - np.diag(self.sd**2 / sigma_prior**2)
+        self.Ld = 0.5 * (Ld + Ld.T)
+        self.b = -(self.sd / sigma_prior**2) * mu_b
+        self.mu = np.concatenate([mu_b[:7], np.asarray(c_ap, dtype=float) - x_b[7:12]]) / self.sd
+        self.r = self.b - self.Ld @ self.mu
+        self.lam_state = self.sd[:7] ** 2 / sigma_prior[:7] ** 2
+        self.group_of = np.asarray(group_of, dtype=int)
+        self.hyper_loc = np.asarray(hyper_loc, dtype=float)
+        self.hyper_scale = np.asarray(hyper_scale, dtype=float)
+
+    def _parts(self, s):
+        """D (..., 12) and B (..., 12, 12) at s (..., n_groups)."""
+        s = np.asarray(s, dtype=float)
+        lam_sh = self.sd[7:] ** 2 * np.exp(-2.0 * s[..., self.group_of])
+        lam = np.concatenate([np.broadcast_to(self.lam_state, s.shape[:-1] + (7,)), lam_sh], axis=-1)
+        D = 1.0 / np.sqrt(lam)
+        B = np.eye(12) + D[..., :, None] * self.Ld * D[..., None, :]
+        return D, B
+
+    def log_evidence(self, s):
+        """log p(y | s) up to a constant, for s (..., n_groups)."""
+        D, B = self._parts(s)
+        _, logdet = np.linalg.slogdet(B)
+        Dr = D * self.r
+        v = np.linalg.solve(B, Dr[..., None])[..., 0]
+        return -0.5 * logdet + 0.5 * np.sum(Dr * v, axis=-1)
+
+    def log_hyperposterior(self, s):
+        """log p(y | s) + log p(s), up to a constant."""
+        s = np.asarray(s, dtype=float)
+        lh = np.sum(norm.logpdf(s, self.hyper_loc, self.hyper_scale), axis=-1)
+        return self.log_evidence(s) + lh
+
+    def data_chi2_change(self, dx):
+        """Change of the data chi2 from x_b to x_b + dx (12,), linear-Gaussian."""
+        y = np.asarray(dx, dtype=float) / self.sd
+        return float(y @ self.Ld @ y - 2.0 * self.b @ y)
+
+    def conditional(self, s):
+        """Mean dx (12,) and covariance (12, 12) of the deviations about x_b given s (one point)."""
+        D, B = self._parts(s)
+        Binv = np.linalg.inv(B)
+        y = self.mu + D * (Binv @ (D * self.r))
+        cov_y = D[:, None] * Binv * D[None, :]
+        return self.sd * y, cov_y * np.outer(self.sd, self.sd)
+
+    def conditional_many(self, S):
+        """
+        conditional at each row of S.
+
+        Parameters
+        ----------
+        S : array_like, shape (n, n_groups)
+
+        Returns
+        -------
+        mean : ndarray, shape (n, 12)
+        cov : ndarray, shape (n, 12, 12)
+            Deviations about x_b.
+        """
+        D, B = self._parts(np.atleast_2d(S))
+        Binv = np.linalg.inv(B)
+        y = self.mu + D * np.einsum("nij,nj->ni", Binv, D * self.r)
+        cov_y = D[:, :, None] * Binv * D[:, None, :]
+        return self.sd * y, cov_y * np.outer(self.sd, self.sd)
+
+    def grid(self, n=97, span=(-5.0, 11.0)):
+        """
+        log p(s | y) on a grid of n points per group over hyper_loc + hyper_scale * span.
+
+        Returns
+        -------
+        axes : list of ndarray, shape (n,)
+        lp : ndarray, shape (n,) * n_groups (1 to 3 groups; one slab of the first axis at a time)
+        """
+        axes = [m + w * np.linspace(span[0], span[1], n) for m, w in zip(self.hyper_loc, self.hyper_scale)]
+        G = len(axes)
+        if not 1 <= G <= 3:
+            raise ValueError("grid: 1 to 3 groups expected")
+        if G == 1:
+            return axes, self.log_hyperposterior(axes[0][:, None])
+        lp = np.empty((n,) * G)
+        rest = np.meshgrid(*axes[1:], indexing="ij")
+        for i, a0 in enumerate(axes[0]):
+            S = np.stack([np.full(rest[0].shape, a0)] + rest, axis=-1)
+            lp[i] = self.log_hyperposterior(S)
+        return axes, lp
+
+
+def fixed_sigma():
+    """Prior sigmas (12,) of the fixed-prior SRIF (as the Case 3 script)."""
+    return np.array([SIG_PRIOR_R] * 3 + [SIG_PRIOR_V] * 3 + [SIG_PRIOR_GM] + [SH_SIGMA_TRUE / SH_SIGMA_FACTOR] * 5)
+
+
+def paper_chi2_fix(res):
+    """Data chi2 of the paper's fixed-prior SRIF (exact, from the Case 3 run)."""
+    if "chi2_fix_paper" in res:
+        return float(res["chi2_fix_paper"])
+    return float(res["chi2_ref1_paper"] + res["paper_dchi2_fix"])  # runs before 2026-12-01 (loose SRIF)
 
 
 def mixture(lg, s_axis):
@@ -129,7 +265,7 @@ def mixture(lg, s_axis):
     w : ndarray, shape (N_MIX,)
         Node weights.
     m, P : ndarray, shapes (N_MIX, 12), (N_MIX, 12, 12)
-        Conditional means and covariances (deviations about x_ref1).
+        Conditional means and covariances (deviations about the SRIF of lg).
     edge : float
         Grid mass in the two end points.
     """
@@ -154,7 +290,7 @@ def mixture_logpdf(X, w, m, Linv, half_logdet):
     return logsumexp(lq + np.log(w)[None], axis=1)
 
 
-def evaluate(lg, x_ref1, x_true, s_true, s_fix, s_axis, rng):
+def evaluate(lg, x_b, x_true, s_true, s_fix, s_axis, rng):
     """
     Truth against the fixed-prior and hierarchical posteriors of one realization.
 
@@ -164,7 +300,7 @@ def evaluate(lg, x_ref1, x_true, s_true, s_fix, s_axis, rng):
         pit_fix, pit_hier (12,); pit_s; lvl_fix, lvl_hier (joint); x_fix, x_hier (12,)
         absolute estimates (posterior means); s_med (median of s); edge.
     """
-    dt = x_true - x_ref1
+    dt = x_true - x_b
     m_f, P_f = lg.conditional(np.array([s_fix]))
     sd_f = np.sqrt(np.diag(P_f))
     pit_fix = norm.cdf((dt - m_f) / sd_f)
@@ -187,8 +323,8 @@ def evaluate(lg, x_ref1, x_true, s_true, s_fix, s_axis, rng):
         pit_s=float(np.interp(s_true, s_axis, cdf)),
         lvl_fix=lvl_fix,
         lvl_hier=float(np.mean(lp_draws > lp_truth)),
-        x_fix=x_ref1 + m_f,
-        x_hier=x_ref1 + w @ m,
+        x_fix=x_b + m_f,
+        x_hier=x_b + w @ m,
         s_med=float(np.interp(0.5, cdf, s_axis)),
         edge=edge,
     )
@@ -200,33 +336,34 @@ def run(z, n_real, hyper_truth=False):
 
     hyper_truth: draw sigma_SH of each realization from the hyperprior (self-check).
     """
-    x_lin, cov1, x_ap0, x_true = (np.asarray(z["extra_" + k], dtype=float) for k in ("x0_ref1", "cov1", "x0_ref", "x0_true"))
+    x_lin, cov_b, x_ap0, x_true = (np.asarray(z["extra_" + k], dtype=float) for k in ("x_fix", "cov_fix", "x0_ref", "x0_true"))
     cs_ap0 = np.asarray(z["extra_cs_ap"], dtype=float)
     hyper_loc, hyper_scale = np.atleast_1d(z["extra_hyper_loc"]), np.atleast_1d(z["extra_hyper_scale"])
     group_of = np.asarray(z["extra_group_of"], dtype=int)
     if hyper_loc.size != 1:
         raise ValueError("one prior scale group expected")
-    gm_true = bennu_10_10()[0]
     cs_true = x_true[7:12]
     s_fix, s_true = float(hyper_loc[0]), float(np.log(SH_SIGMA_TRUE))
     if not np.isclose(np.exp(s_fix), SH_SIGMA_TRUE / SH_SIGMA_FACTOR, rtol=1e-12):
         raise ValueError("chain.npz hyper_loc is not ln(SH_SIGMA_TRUE / SH_SIGMA_FACTOR)")
     s_axis = hyper_loc[0] + hyper_scale[0] * np.linspace(*LG_GRID_SPAN, LG_GRID_N)
 
-    # Data information of the paper's loose SRIF, in units of its sigmas
-    sig0 = loose_sigma(gm_true, cs_ap0)
-    sd1 = np.sqrt(np.diag(cov1))
-    corr = cov1 / np.outer(sd1, sd1)
+    # Data information of the paper's fixed-prior SRIF, in units of its sigmas
+    sig0 = fixed_sigma()
+    if "extra_sig_fix" in z and not np.allclose(z["extra_sig_fix"], sig0, rtol=1e-12, atol=0.0):
+        raise ValueError("chain.npz sig_fix differs from the priors of this script")
+    sd1 = np.sqrt(np.diag(cov_b))
+    corr = cov_b / np.outer(sd1, sd1)
     Ls = np.linalg.inv(0.5 * (corr + corr.T)) - np.diag(sd1**2 / sig0**2)
     Ls = 0.5 * (Ls + Ls.T)
     ev, V = np.linalg.eigh(Ls)
-    print(f"[Data] information eigenvalues (loose-sigma units): min {ev.min():.3e}, max {ev.max():.3e}")
+    print(f"[Data] information eigenvalues (SRIF-sigma units): min {ev.min():.3e}, max {ev.max():.3e}")
     Ss = (V * np.sqrt(np.clip(ev, 0.0, None))) @ V.T  # Ls^(1/2)
     dlt = (x_true - x_lin) / sd1  # truth about x_lin, scaled
 
-    # Paper's realization: its own loose SRIF
+    # Paper's realization: its own fixed-prior SRIF
     rng0 = np.random.default_rng(SEED0 - 1)
-    lg0 = LinearGaussianHyper(cov1, x_lin, x_ap0, sig0, cs_ap0, group_of, hyper_loc, hyper_scale)
+    lg0 = LinearGaussianHyper(cov_b, x_lin, x_ap0, sig0, cs_ap0, group_of, hyper_loc, hyper_scale)
     paper = evaluate(lg0, x_lin, x_true, s_true, s_fix, s_axis, rng0)
     lp = lg0.log_hyperposterior(s_axis[:, None])
     p = np.exp(lp - lp.max())
@@ -234,17 +371,11 @@ def run(z, n_real, hyper_truth=False):
     cdf /= cdf[-1]
     q = np.exp(np.interp([0.16, 0.5, 0.84], cdf, s_axis) - s_fix)
     print(f"[Check] paper realization: sigma_SH / sigma_fix 16 / 50 / 84 % {q[0]:.3g} / {q[1]:.3g} / {q[2]:.3g} "
-          "(Case 3 run.log: 4.97 / 7.36 / 11.3); fixed-prior C20 "
-          f"{paper['x_fix'][7]:.5e} (Case 3: -4.29502e-02 linear, -4.29526e-02 SRIF)")
-    # chi2 of the paper's fixed-prior estimate: the noise of the paper's data is not known here
-    # beyond its chi2 at ref1; data chi2(x) = chi2(x_lin) + (x - x_lin)^T Ld (x - x_lin) - 2 g^T (x - x_lin)
-    # needs the data gradient g at x_lin, which is -(prior gradient) at the loose MAP
-    e0 = (paper["x_fix"] - x_lin) / sd1
-    g0 = -(x_lin - x_ap0) / sig0**2 * sd1  # data gradient (1/2 dchi2/dy) at x_lin = - prior gradient
-    paper["dchi2_fix"] = float(e0 @ Ls @ e0 + 2.0 * g0 @ e0)
+          "(Case 3 run.log [Prediction]: 4.55 / 6.69 / 10.3); fixed-prior C20 "
+          f"{paper['x_fix'][7]:.5e} (Case 3 SRIF: {x_lin[7]:.5e})")
 
     keys = ["pit_fix", "pit_hier", "pit_s", "lvl_fix", "lvl_hier", "x_fix", "x_hier", "s_med", "edge"]
-    out = {k: [] for k in keys + ["chi2_fix", "chi2_hier", "chi2_loose", "cs_ap", "s_true"]}
+    out = {k: [] for k in keys + ["chi2_fix", "chi2_hier", "cs_ap", "s_true"]}
     t0 = time.perf_counter()
     for i in range(n_real):
         rng = np.random.default_rng(SEED0 + i)
@@ -256,15 +387,14 @@ def run(z, n_real, hyper_truth=False):
         s_i = rng.normal(hyper_loc[0], hyper_scale[0]) if hyper_truth else s_true
         cs_ap = cs_true + np.exp(s_i) * z_sh
         x_ap[7:12] = cs_ap
-        sig = loose_sigma(gm_true, cs_ap)
         b = Ls @ dlt + Ss @ xi  # scaled information vector (b_phys = b / sd1)
-        Lam = Ls + np.diag(sd1**2 / sig**2)
+        Lam = Ls + np.diag(sd1**2 / sig0**2)
         cov_s = np.linalg.inv(Lam)
-        y1 = cov_s @ (b + sd1 * (x_ap - x_lin) / sig**2)
-        x_ref1 = x_lin + sd1 * y1
-        cov1_k = cov_s * np.outer(sd1, sd1)
-        lg = LinearGaussianHyper(cov1_k, x_ref1, x_ap, sig, cs_ap, group_of, hyper_loc, hyper_scale)
-        r = evaluate(lg, x_ref1, x_true, s_i, s_fix, s_axis, rng)
+        y1 = cov_s @ (b + sd1 * (x_ap - x_lin) / sig0**2)
+        x_fix_k = x_lin + sd1 * y1  # fixed-prior SRIF of the realization
+        cov_k = cov_s * np.outer(sd1, sd1)
+        lg = LinearGaussianHyper(cov_k, x_fix_k, x_ap, sig0, cs_ap, group_of, hyper_loc, hyper_scale)
+        r = evaluate(lg, x_fix_k, x_true, s_i, s_fix, s_axis, rng)
         for k in keys:
             out[k].append(r[k])
 
@@ -273,7 +403,6 @@ def run(z, n_real, hyper_truth=False):
 
         out["chi2_fix"].append(_chi2(r["x_fix"]))
         out["chi2_hier"].append(_chi2(r["x_hier"]))
-        out["chi2_loose"].append(_chi2(x_ref1))
         out["cs_ap"].append(cs_ap)
         out["s_true"].append(s_i)
         if (i + 1) % max(1, n_real // 10) == 0:
@@ -282,7 +411,7 @@ def run(z, n_real, hyper_truth=False):
     for k, v in paper.items():
         res["paper_" + k] = np.asarray(v)
     res.update(x_true=x_true, s_fix=s_fix, s_true_paper=s_true, hyper_truth=hyper_truth, seed0=SEED0, n_mix=N_MIX, n_joint=N_JOINT,
-               chi2_ref1_paper=CHI2_RED_REF1_PAPER * DOF)
+               chi2_fix_paper=CHI2_RED_FIX_PAPER * DOF)
     return res
 
 
@@ -327,7 +456,7 @@ def summary(res, src):
     thr95, thr99 = chi2.ppf(0.95, DOF), chi2.ppf(0.99, DOF)
     lines.append(f"Chi2 test of the fixed-prior SRIF (dof {DOF}; chi2_red thresholds {thr95 / DOF:.3f} at 5 %, "
                  f"{thr99 / DOF:.3f} at 1 %):")
-    for lab, key in (("fixed-prior SRIF", "chi2_fix"), ("hierarchical mean", "chi2_hier"), ("loose SRIF", "chi2_loose")):
+    for lab, key in (("fixed-prior SRIF", "chi2_fix"), ("hierarchical mean", "chi2_hier")):
         c = res[key]
         lines.append(f"   {lab:18s} chi2_red median {np.median(c) / DOF:.3f}; rejected at 5 % "
                      f"{100 * np.mean(c > thr95):5.1f} %, at 1 % {100 * np.mean(c > thr99):5.1f} %")
@@ -364,8 +493,8 @@ def summary(res, src):
     pmh = np.max(np.abs(pzh))
     lines.append(f"   hierarchical max |z| {pmh:.2f}; realizations with max |z| below it: {100 * np.mean(mh < pmh):.1f} %, "
                  f"below 2: {100 * np.mean(mh < 2.0):.1f} %")
-    pchi = res["chi2_ref1_paper"] + res["paper_dchi2_fix"]
-    lines.append(f"   fixed-prior data chi2_red (linear) {pchi / DOF:.3f} (Case 3 exact {CHI2_RED_FIX_PAPER}); realizations "
+    pchi = paper_chi2_fix(res)
+    lines.append(f"   fixed-prior data chi2_red (Case 3, exact) {pchi / DOF:.3f}; realizations "
                  f"with a larger one: {100 * np.mean(res['chi2_fix'] > pchi):.1f} %")
     return "\n".join(lines)
 
@@ -432,7 +561,7 @@ def figure(res, out_dir):
     ax_c.text(hi, cnt[-1], r"$\geq 3$", ha="right", va="bottom", fontsize="small")
     hand = [Patch(color=cf, alpha=0.75, lw=0, label=FIX_LABEL), Line2D([], [], color=ch, lw=0.9, label="Hierarchical Posterior Mean")]
     if not bool(res["hyper_truth"]):  # the paper's realization belongs to the main study only
-        pchi = (res["chi2_ref1_paper"] + res["paper_dchi2_fix"]) / DOF
+        pchi = paper_chi2_fix(res) / DOF
         ax_c.plot([pchi], [0.0], ls="none", marker="^", ms=5.5, mfc="k", mec="white", mew=0.5, clip_on=False, zorder=5,
                   transform=ax_c.get_xaxis_transform())
         hand.append(Line2D([], [], ls="none", marker="^", ms=5.5, mfc="k", mec="white", label="Case 3 Realization"))

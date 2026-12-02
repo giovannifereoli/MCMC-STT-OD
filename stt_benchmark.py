@@ -1,32 +1,33 @@
 """
-Self-contained benchmark script (NO classes) in the "MCMC-chain view":
+STT benchmark: the STT surrogate log-likelihood of orders 1-4 against the full nonlinear one, on
+the posterior samples of an MCMC chain (README "STT benchmark").
 
-- Two-body dynamics (6D state) with SymPy-generated STT tensors (order 1..3)
-- RA/DEC angular measurements from a fixed observer
-- Run YOUR MCMCModel on an STT surrogate likelihood (order chosen by you)
-- Then benchmark STT orders {1,2,3} against FULL nonlinear likelihood on samples from that chain
+Scenario
+- Two-body motion about Bennu (GM 4.89e-9 km^3/s^2), 6D Cartesian state. Truth x0: r0 =
+  [0.290, 0, 0] km, v0 = [0, 0.18, 0.10] m/s; 1 h arc.
+- Data: RA/Dec of the particle from a fixed observer at [0, 0, 5] km, 60 epochs, 0.1 px noise
+  per angle (44 deg FOV over 2592 px, as NavCam), seed 10.
+- Reference ref1: the truth minus a N(0, 1 m) / N(0, 1 mm/s) draw per axis (seed 42). The MCMC
+  samples the deviation delta0 = x0 - ref1 under N(0, 10 m) / N(0, 1 cm/s) priors.
 
-CRITICAL NOTES (re: your pickling errors):
-- If your MCMCModel/emcee uses process-based multiprocessing (mp.Pool) you WILL likely hit
-  pickling errors because SymPy lambdify functions are not picklable under spawn.
-- Easiest fixes (choose ONE):
-    (A) Run with 1 core / no multiprocessing in MCMCModel (preferred simplest)
-    (B) Modify MCMCModel to use ThreadPool (multiprocessing.dummy.Pool) instead of mp.Pool
+Steps
+1. Symbolic two-body STT tensors (SymPy, any order), truth and data.
+2. MCMC on the STT surrogate of order STT_ORDER_MCMC (2) about ref1, with the MCMC settings of
+   the paper cases: 128 walkers, at least 1e5 steps, then blocks of 5e4 steps until
+   n_steps >= 50 tau (at most 1e6), every 10th step stored, burn-in 2 x max(tau), thinning
+   0.5 x min(tau), walker seed 7. Walkers start about the MAP, whitened by the prior
+   covariance (spread 1e-2; there is no batch covariance in this script).
+3. On 200 chain samples (seed 0): the STT surrogate log-likelihood of each order and the full
+   nonlinear one (state-only propagation), the wall time per evaluation (serial) and
+   Delta ln L = ln L_STT - ln L_NL (benchmark_orders_on_chain).
+4. Figures.
 
-This script keeps residuals as plain defs in main, exactly as you requested.
-
-Assumptions about your API:
-- STTPropagatorND(order, f_func, A_func, B_funcs, n).propagate(x0, t_eval, rtol, atol, method) -> (sol, stts)
-- prop.propagate_deviation(sol_ref, stts_ref, delta0) -> (err?, x_est_hist)
-- MCMCModel(residuals_func, initial_params, param_priors, observed_data)
-  .setup_whitening_from_priors()
-  .run(...)
-- You can extract chain samples with one of:
-    model.get_flat_samples(), or model.samples, or model.chain
+Integration: every trajectory and STT with DOP853 (scipy solve_ivp), rtol 1e-11, atol 1e-14, as
+in all the paper cases (ivp in the main).
 
 Outputs (results/stt_benchmark_<YYMMDDHHMMSS>/): chain.npz, benchmark.npz and one journal PDF
 per figure (fig_stt_benchmark, fig_mcmc_traces, fig_mcmc_autocorrelation, fig_corner,
-fig_corner_prior).
+fig_corner_prior, fig_corner_rtn).
 LOAD_CHAIN / LOAD_BENCHMARK in the main redo the figures from a saved run.
 """
 
@@ -205,9 +206,9 @@ def benchmark_orders_on_chain(
     sigma_dec,
     chain_samples,  # (Ns,6) deltas about ref1
     n_eval=200,
-    rtol=1e-10,
-    atol=1e-12,
-    method="LSODA",
+    rtol=1e-11,
+    atol=1e-14,
+    method="DOP853",
 ):
     """
     Time and compare the STT surrogate log-likelihood of each order against the full
@@ -410,12 +411,16 @@ def load_benchmark(path):
 # MAIN
 # =========================
 if __name__ == "__main__":
+    T0_SCRIPT = time.perf_counter()  # [Timing] summary at the end (run.log)
     np.set_printoptions(precision=6, suppress=True)
+
+    # Integration (truth, STTs, full nonlinear likelihood), as in all the paper cases
+    ivp = dict(method="DOP853", rtol=1e-11, atol=1e-14)
 
     # --------------------------
     # Scenario
     # --------------------------
-    mu = 4.89044967462e-09  # km^3/s^2 (kept from your Bennu script)
+    mu = 4.89044967462e-09  # km^3/s^2 (Bennu)
     sc_pos = np.array([0.0, 0.0, 5.0], dtype=float)  # km
 
     T_hours = 1.0
@@ -438,9 +443,7 @@ if __name__ == "__main__":
     # propagate truth with order=1 (state-only)
     f1, A1, B1 = generate_stt_functions_twobody(order=1, mu=mu)
     prop_truth = STTPropagatorND(order=1, f_func=f1, A_func=A1, B_funcs=B1, n=6)
-    sol_true, _ = prop_truth.propagate(
-        x0_true, t_grid, rtol=1e-12, atol=1e-14, method="LSODA"
-    )
+    sol_true, _ = prop_truth.propagate(x0_true, t_grid, **ivp)
     x_true = sol_true.y[:6, :].T
 
     # measurements
@@ -459,11 +462,23 @@ if __name__ == "__main__":
     # --------------------------
     # MCMC settings, saved runs, figures
     # --------------------------
-    n_walkers = 64
-    n_samples = 7000  # >= 100 tau (tau ~ 55-65 steps)
-    burn_in = 300
-    thin = 10
-    spherical_spread = 1e-2
+    # MCMC settings (the same as all the paper cases, but the walker start): at least n_samples
+    # steps, then on in blocks of CHECK_EVERY steps until n_steps >= N_TAU x max(tau) (at most
+    # MAX_SAMPLES; tau without the stranded walkers); every THIN_BY-th step stored; burn-in
+    # 2 x max(tau), thinning 0.5 x min(tau). Walkers start about the optimum, whitened by the
+    # prior covariance (no batch covariance here), spread 1e-2 (the prior is 30-2000x wider
+    # than the posterior).
+    n_walkers = 128
+    n_samples = 100000  # minimum
+    N_TAU = 50
+    CHECK_EVERY = 50000
+    MAX_SAMPLES = 1000000
+    THIN_BY = 10
+    burn_in = None  # None: 2 x max(tau)
+    thin = None  # None: 0.5 x min(tau)
+    spherical_spread = 1e-2  # walker start, whitened by the prior covariance
+    SEED_WALKERS = 7
+    STRANDED_DLOGP = 100.0  # walkers this far below the ensemble median are left out of tau
     # Saved runs: every run writes chain.npz and benchmark.npz into its results folder. Set
     # LOAD_CHAIN to such a chain to skip the sampling, and LOAD_BENCHMARK to such a benchmark
     # to skip the STT-vs-nonlinear timing (both None: full run).
@@ -512,7 +527,7 @@ if __name__ == "__main__":
     print("Truth-ref1:", x0_true - x0_ref1)
 
     # --------------------------
-    # Priors for your MCMCModel
+    # Priors on delta0 = x0 - ref1
     # --------------------------
     from scipy.stats import norm
 
@@ -525,7 +540,7 @@ if __name__ == "__main__":
     priors = [norm(loc=0.0, scale=s) for s in prior_sigma]
 
     # --------------------------
-    # Choose STT order used to generate the chain (surrogate posterior)
+    # STT order of the surrogate that generates the chain (surrogate posterior)
     # --------------------------
     stt_order_for_mcmc = 2
 
@@ -534,16 +549,11 @@ if __name__ == "__main__":
         order=stt_order_for_mcmc, f_func=f, A_func=A, B_funcs=B, n=6
     )
 
-    rtol = 1e-10
-    atol = 1e-12
-
     # reference propagation for STT surrogate
-    sol_ref, stts_ref = prop_mcmc.propagate(
-        x0_ref1, t_grid, rtol=rtol, atol=atol, method="LSODA"
-    )
+    sol_ref, stts_ref = prop_mcmc.propagate(x0_ref1, t_grid, **ivp)
 
     # --------------------------
-    # residuals (EXACTLY in-main defs like you requested)
+    # Normalized residuals of the STT surrogate
     # --------------------------
     w = np.empty_like(y_obs, dtype=float)
     w[0::2] = sigma_ra
@@ -561,17 +571,8 @@ if __name__ == "__main__":
         _, x_est = prop_mcmc.propagate_deviation(sol_ref, stts_ref, delta0)
         return residuals_from_x(x_est)
 
-    def residuals_nl(delta0):
-        # WARNING: If prop_mcmc(order>1) augments the ODE with STT states,
-        # this is NOT a fair "nonlinear" benchmark. We do NOT use this for timing below.
-        sol, _ = prop_mcmc.propagate(
-            x0_ref1 + delta0, t_grid, rtol=rtol, atol=atol, method="LSODA"
-        )
-        x_est = sol.y[:6, :].T
-        return residuals_from_x(x_est)
-
     # --------------------------
-    # Run YOUR MCMC on the surrogate likelihood
+    # MCMC on the surrogate likelihood
     # --------------------------
     print("\nRunning MCMC on STT surrogate residuals...")
     model = MCMCModel(
@@ -586,8 +587,7 @@ if __name__ == "__main__":
         model.load_chain(LOAD_CHAIN)  # figures from a saved run (no sampling)
         burn_in, thin = model.burn_in, model.thin
     else:
-        # IMPORTANT: avoid process-based multiprocessing if you see pickling errors.
-        # Prefer single-core OR update MCMCModel to use ThreadPool.
+        np.random.seed(SEED_WALKERS)  # walker start (MCMCModel.run draws from np.random)
         model.run(
             n_samples=n_samples,
             n_walkers=n_walkers,
@@ -596,8 +596,19 @@ if __name__ == "__main__":
             spherical_spread=spherical_spread,
             method_optimize="Powell",
             use_demoves=False,
+            thin_by=THIN_BY,
+            n_tau_target=N_TAU,
+            max_samples=MAX_SAMPLES,
+            check_every=CHECK_EVERY,
+            stranded_dlogp=STRANDED_DLOGP,
         )
-        model.save_chain(fig_dir / "chain.npz")
+        burn_in, thin = model.burn_in, model.thin
+        model.save_chain(
+            fig_dir / "chain.npz",
+            x0_ref1=x0_ref1,
+            x0_true=x0_true,
+            stt_order=np.array(stt_order_for_mcmc),
+        )
 
     chain = get_flat_chain_samples(model)
     print("Flat chain shape:", chain.shape)
@@ -607,6 +618,7 @@ if __name__ == "__main__":
     # (FAIR: nonlinear uses order=1 propagator internally)
     # --------------------------
     orders_to_test = [1, 2, 3, 4]
+    t0_bench = time.perf_counter()
     if LOAD_BENCHMARK:
         bench = load_benchmark(LOAD_BENCHMARK)
         print_benchmark_table(bench)
@@ -622,13 +634,17 @@ if __name__ == "__main__":
             sigma_dec=sigma_dec,
             chain_samples=chain,
             n_eval=200,  # NL eval is the expensive part
-            rtol=rtol,
-            atol=atol,
-            method="LSODA",
+            **ivp,
         )
         save_benchmark(
-            bench, fig_dir / "benchmark.npz", stt_order_for_mcmc=stt_order_for_mcmc
+            bench,
+            fig_dir / "benchmark.npz",
+            stt_order_for_mcmc=stt_order_for_mcmc,
+            ivp_method=np.array(ivp["method"]),
+            ivp_rtol=ivp["rtol"],
+            ivp_atol=ivp["atol"],
         )
+    dt_bench = time.perf_counter() - t0_bench
 
     # --------------------------
     # Journal figures: benchmark, then the chain it was evaluated on
@@ -716,3 +732,16 @@ if __name__ == "__main__":
             draw()
         except Exception as err:
             print(f"[Figure] {label} skipped: {type(err).__name__}: {err}")
+
+    # Wall times (the MCMC one is also in chain.npz, run_wall_s); the rest is the setup
+    # (symbolic derivatives, truth, data, STT reference), the MAP and the figures
+    dt_total = time.perf_counter() - T0_SCRIPT
+    dt_mcmc = getattr(model, "run_wall_s", None)
+    print(
+        f"\n[Timing] total {dt_total:.0f} s ({dt_total / 3600:.2f} h): MCMC sampling "
+        + (f"{dt_mcmc:.0f} s" if dt_mcmc is not None else "- (LOAD_CHAIN)")
+        + f", benchmark {dt_bench:.0f} s"
+        + ("" if not LOAD_BENCHMARK else " (LOAD_BENCHMARK)")
+        + f", rest {dt_total - dt_bench - (dt_mcmc or 0.0):.0f} s"
+    )
+    print(f"\n[Done] Results in {fig_dir}")

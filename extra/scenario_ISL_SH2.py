@@ -51,8 +51,8 @@ Pipeline
   1) Truth: CubeSat orbit, MC position, noisy range / range-rate on the visible epochs.
   2) A priori x0_ref = truth - prior draw.
   3) Stage 1: batch SRIF (BatchLSQ, STMs; BATCH_SOLVER = "ud": Bierman U-D) on growing arcs,
-     Gauss-Newton iterations with step halving on the exact MAP cost, the step solved for in
-     symmetry-chart coordinates: x0_ref1 = exact MAP of the full arc, cov1 = SRIF covariance.
+     Gauss-Newton iterations with step halving on the exact MAP cost: x0_ref1 = exact MAP of
+     the full arc, cov1 = SRIF covariance.
   4) Stage 2: STMs (STT_ORDER = 1) or STTs about x0_ref1, symmetry demo (exact / plain STT /
      chart).
   5) MCMC in chart coordinates; chain saved to chain.npz (LOAD_CHAIN replots a saved run).
@@ -85,6 +85,7 @@ from get_CS_unnormalized import bennu_10_10
 from GMM import GMM, position_prediction_history
 from MCMC import MCMCModel
 from STTPropagationND import STTPropagatorND
+from SymmetryChart import IdentityChart, SymmetryChart  # also imported from here by the extra/ scripts
 
 MCMCPlots.SHOW_FIGS = True  # plt.show() after each figure is saved
 
@@ -374,143 +375,8 @@ class _DerivativeTensor:
 
 
 # ============================================================
-# Symmetry chart (coordinates sampled by the MCMC)
+# MCMC model in chart coordinates (chart: SymmetryChart.py)
 # ============================================================
-
-
-class SymmetryChart:
-    """
-    Coordinates theta adapted to the rotation symmetry g_delta about the spin axis.
-
-    g_delta rotates r and v by delta about the inertial pole, (C21, S21) by delta and
-    (C22, S22) by 2 delta. With e_rho the unit vector from the axis to r_ref, e_phi =
-    pole x e_rho and rho_ref the distance of r_ref from the axis:
-
-        s  = theta_pos . e_phi                 (arc length along the symmetry orbit)
-        delta = s / rho_ref
-        ds = theta with its e_phi position component removed   (deviation on the slice)
-        x  = g_delta(x_ref + ds),   dx = x - x_ref
-
-    The slice is the half-plane through the axis and r_ref; the map is one-to-one for
-    |delta| < pi and ds.e_rho > -rho_ref, with log|det dx/dtheta| = log(1 + ds.e_rho / rho_ref).
-    All methods work on arrays with any leading axes (..., 12).
-
-    Parameters
-    ----------
-    x_ref : array_like, shape (12,)
-        Reference state (the batch solution x0_ref1).
-    pole : array_like, shape (3,)
-        Inertial spin axis.
-    """
-
-    def __init__(self, x_ref, pole):
-        self.x_ref = np.asarray(x_ref, dtype=float).copy()
-        self.pole = np.asarray(pole, dtype=float) / np.linalg.norm(pole)
-        r = self.x_ref[:3]
-        r_perp = r - (r @ self.pole) * self.pole
-        self.rho_ref = float(np.linalg.norm(r_perp))
-        self.e_rho = r_perp / self.rho_ref
-        self.e_phi = np.cross(self.pole, self.e_rho)
-
-    def _rot3(self, v, c, s):
-        """Rodrigues rotation of vectors v (..., 3) about the pole, cos / sin arrays (...)."""
-        p = self.pole
-        return v * c[..., None] + np.cross(p, v) * s[..., None] + p * ((v @ p) * (1.0 - c))[..., None]
-
-    def rotate(self, X, ang):
-        """g_ang(X): r, v (and C21..S22 if X has 12 columns) rotated by ang (broadcast)."""
-        X = np.asarray(X, dtype=float)
-        ang = np.broadcast_to(np.asarray(ang, dtype=float), X.shape[:-1])
-        c, s = np.cos(ang), np.sin(ang)
-        out = X.copy()
-        out[..., 0:3] = self._rot3(X[..., 0:3], c, s)
-        out[..., 3:6] = self._rot3(X[..., 3:6], c, s)
-        if X.shape[-1] >= 12:
-            c2, s2 = np.cos(2.0 * ang), np.sin(2.0 * ang)
-            out[..., 8] = c * X[..., 8] - s * X[..., 9]
-            out[..., 9] = s * X[..., 8] + c * X[..., 9]
-            out[..., 10] = c2 * X[..., 10] - s2 * X[..., 11]
-            out[..., 11] = s2 * X[..., 10] + c2 * X[..., 11]
-        return out
-
-    def angle(self, theta):
-        """delta = theta_pos . e_phi / rho_ref."""
-        return (np.asarray(theta, dtype=float)[..., :3] @ self.e_phi) / self.rho_ref
-
-    def slice_deviation(self, theta):
-        """ds: theta without its e_phi position component."""
-        ds = np.array(theta, dtype=float)
-        ds[..., :3] -= (ds[..., :3] @ self.e_phi)[..., None] * self.e_phi
-        return ds
-
-    def to_deviation(self, theta):
-        """dx = g_delta(x_ref + ds) - x_ref."""
-        return self.rotate(self.x_ref + self.slice_deviation(theta), self.angle(theta)) - self.x_ref
-
-    def from_deviation(self, dx):
-        """Inverse of to_deviation (delta = azimuth of r about the pole, from r_ref)."""
-        x = self.x_ref + np.asarray(dx, dtype=float)
-        ang = np.arctan2(x[..., :3] @ self.e_phi, x[..., :3] @ self.e_rho)
-        theta = self.rotate(x, -ang) - self.x_ref
-        theta[..., :3] += (ang * self.rho_ref)[..., None] * self.e_phi
-        return theta
-
-    def azimuth(self, dx):
-        """Arc angle delta of absolute deviations dx (the angle part of from_deviation)."""
-        x = self.x_ref + np.asarray(dx, dtype=float)
-        return np.arctan2(x[..., :3] @ self.e_phi, x[..., :3] @ self.e_rho)
-
-    def log_jacobian(self, theta):
-        """log|det d dx / d theta| = log(1 + ds.e_rho / rho_ref) (nan beyond the axis)."""
-        a = self.slice_deviation(theta)[..., :3] @ self.e_rho
-        with np.errstate(invalid="ignore", divide="ignore"):
-            return np.log1p(a / self.rho_ref)
-
-    def generator(self, X):
-        """d g_delta(X) / d delta at delta = 0."""
-        X = np.asarray(X, dtype=float)
-        t = np.zeros_like(X)
-        t[..., 0:3] = np.cross(self.pole, X[..., 0:3])
-        t[..., 3:6] = np.cross(self.pole, X[..., 3:6])
-        t[..., 8], t[..., 9] = -X[..., 9], X[..., 8]
-        t[..., 10], t[..., 11] = -2.0 * X[..., 11], 2.0 * X[..., 10]
-        return t
-
-    def jacobian_at_ref(self):
-        """d dx / d theta at theta = 0: I + (generator without position) e_phi^T / rho_ref."""
-        t = self.generator(self.x_ref)
-        t[:3] = 0.0
-        e = np.zeros(self.x_ref.size)
-        e[:3] = self.e_phi
-        return np.eye(self.x_ref.size) + np.outer(t, e) / self.rho_ref
-
-
-class IdentityChart:
-    """theta = dx (plain sampling, plain STT): the SymmetryChart interface with delta = 0."""
-
-    def __init__(self, x_ref):
-        self.x_ref = np.asarray(x_ref, dtype=float).copy()
-
-    def rotate(self, X, ang):
-        return np.array(X, dtype=float)
-
-    def angle(self, theta):
-        return np.zeros(np.shape(theta)[:-1])
-
-    def slice_deviation(self, theta):
-        return np.array(theta, dtype=float)
-
-    def to_deviation(self, theta):
-        return np.array(theta, dtype=float)
-
-    def from_deviation(self, dx):
-        return np.array(dx, dtype=float)
-
-    def log_jacobian(self, theta):
-        return np.zeros(np.shape(theta)[:-1])
-
-    def jacobian_at_ref(self):
-        return np.eye(self.x_ref.size)
 
 
 class MCMCModelChart(MCMCModel):
@@ -728,8 +594,9 @@ def gmm_prediction(
         GMM.fit settings (fixed K, or K in 1..12 by BIC).
     n_mc : int
         Posterior samples propagated exactly.
-    prob : float
-        Probability mass of the plotted regions.
+    prob : float or sequence of float
+        Probability mass of the plotted regions, or several masses for nested regions
+        (MCMCPlots.plot_gmm_propagation).
     batch : bool
         Also draw the propagated batch Gaussian N(0, cov1) and print its metrics.
     rtn : bool
@@ -890,7 +757,9 @@ def gmm_prediction(
                 show_components=show_components,
             ),
         )
-    hist = position_prediction_history(X_mc, gmm_t, batch_t=batch_t if batch else None)
+    hist = position_prediction_history(
+        X_mc, gmm_t, batch_t=batch_t if batch else None, truth=x_true_prop
+    )
     figure(
         "GMM prediction history",
         lambda: MCMCPlots.plot_prediction_history(t_prop / 3600.0, hist, t_obs_end / 3600.0),
@@ -1200,11 +1069,8 @@ if __name__ == "__main__":
     # on the full arc does not converge: each arc of STAGE1_ARCS_H starts from the solution of
     # the previous one, with the priors kept centered on x0_ref. With the MC on the spin axis
     # the MAP sits in a curved valley (the symmetry orbit) along which the data cost is flat.
-    # Each iteration solves the SRIF for the step in symmetry-chart coordinates theta (delta
-    # along g_delta + the slice), x += to_deviation(theta), so that the step follows the valley
-    # (in Cartesian coordinates Gauss-Newton crawls along it). The step is halved until it
-    # lowers the exact MAP cost (BatchLSQ.gn_with_stm). The chart is used here whatever
-    # USE_SYMMETRY_CHART (only a parametrization of the step: same MAP and covariance).
+    # The step is the SRIF one (Cartesian), halved until it lowers the exact MAP cost
+    # (BatchLSQ.gn_with_stm).
     # From 18 h on the arcs grow by 0.5 h: from the 18 h MAP, the steps on the 20 h arc stall
     # (6-7 halvings per iteration, MAP cost ~400 after 40 iterations, far from the 24 h MAP
     # 194.89). With 0.5 h steps the 18.5-20.5 h arcs still reach the iteration cap, but the
@@ -1240,7 +1106,6 @@ if __name__ == "__main__":
             method=ivp["method"],
             verbose=True,
             solver=BATCH_SOLVER,
-            make_chart=lambda x: SymmetryChart(x, pole_i),
         )
 
     print(f"[Stage 1] exact MAP cost at ref1: {exact_map_cost(x0_ref1):.6f}")

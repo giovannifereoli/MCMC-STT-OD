@@ -1520,7 +1520,7 @@ if __name__ == "__main__":
         )
 
     hist = position_prediction_history(
-        X_mc, gmm_t, batch_t=batch_t if GMM_BATCH else None
+        X_mc, gmm_t, batch_t=batch_t if GMM_BATCH else None, truth=x_true_prop
     )
     MCMCPlots.plot_prediction_history(t_prop / 3600.0, hist, tau_full[-1] / 3600.0)
 

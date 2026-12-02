@@ -405,7 +405,7 @@ def propagate_samples_mc(propagator, x0_ref, deltas, t_eval, **ivp):
     return out
 
 
-def position_prediction_history(X_mc, gmm_t, batch_t=None):
+def position_prediction_history(X_mc, gmm_t, batch_t=None, truth=None):
     """
     Per-epoch position (3D) check of the propagated GMM (and Gaussian) vs Monte Carlo.
 
@@ -419,32 +419,52 @@ def position_prediction_history(X_mc, gmm_t, batch_t=None):
     batch_t : list of GMM, optional
         A propagated Gaussian (e.g. the batch SRIF solution and its covariance),
         checked the same way.
+    truth : ndarray, shape (N_t, n), optional
+        True states; adds the position NEES of the truth per epoch.
 
     Returns
     -------
-    dict of ndarray, each shape (N_t,)
-        sig_mc, sig_gmm : sqrt(trace P_rr) [km] of the MC sample covariance and of the
-        moment-matched GMM.
-        ll_gmm : mean log-density of the MC positions under the GMM position marginal
-        (higher = better fit of the MC cloud).
-        sig_batch, ll_batch : the same for batch_t (only if given).
+    dict
+        sig_mc, sig_gmm : ndarray (N_t,), sqrt(trace P_rr) [km] of the MC sample covariance
+        and of the moment-matched GMM.
+        ll_gmm : ndarray (N_t,), mean log-density of the MC positions under the GMM position
+        marginal (higher = better fit of the MC cloud).
+        nees_mc, nees_gmm : ndarray (N_t,), NEES of the true position, e^T P^-1 e with
+        e = r_true - m, for the MC sample mean and covariance and for the moment-matched GMM
+        (only if truth is given); chi-square with 3 degrees of freedom if consistent.
+        sig_batch, ll_batch, nees_batch : the same for batch_t (only if given).
     """
     n_t = X_mc.shape[1]
     keys = ["sig_mc", "sig_gmm", "ll_gmm"]
     if batch_t is not None:
         keys += ["sig_batch", "ll_batch"]
+    if truth is not None:
+        keys += ["nees_mc", "nees_gmm"] + (["nees_batch"] if batch_t is not None else [])
     out = {k: np.empty(n_t) for k in keys}
     pos_idx = slice(0, 3)
+
+    def _nees(r, m, P):
+        e = r - m
+        return float(e @ np.linalg.solve(P, e))
+
     for j in range(n_t):
         pos = X_mc[:, j, pos_idx]
         g = gmm_t[j].marginal(pos_idx)
         out["sig_mc"][j] = np.sqrt(np.trace(np.cov(pos, rowvar=False)))
-        out["sig_gmm"][j] = np.sqrt(np.trace(g.moments()[1]))
+        m_g, P_g = g.moments()
+        out["sig_gmm"][j] = np.sqrt(np.trace(P_g))
         out["ll_gmm"][j] = np.mean(g.logpdf(pos))
+        if truth is not None:
+            r = np.asarray(truth)[j, pos_idx]
+            out["nees_mc"][j] = _nees(r, pos.mean(axis=0), np.cov(pos, rowvar=False))
+            out["nees_gmm"][j] = _nees(r, m_g, P_g)
         if batch_t is not None:
             gb = batch_t[j].marginal(pos_idx)
-            out["sig_batch"][j] = np.sqrt(np.trace(gb.moments()[1]))
+            m_b, P_b = gb.moments()
+            out["sig_batch"][j] = np.sqrt(np.trace(P_b))
             out["ll_batch"][j] = np.mean(gb.logpdf(pos))
+            if truth is not None:
+                out["nees_batch"][j] = _nees(r, m_b, P_b)
     return out
 
 

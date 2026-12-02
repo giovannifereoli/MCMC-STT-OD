@@ -293,6 +293,36 @@ class ValleyMap:
         w = np.linalg.solve(M, (Z @ self.Q - ys)[..., None])[..., 0]
         return np.column_stack([h, w])
 
+    def sample_start(self, n, spread=1.0, n_grid=4001):
+        """
+        Approximate posterior draws in the sampled coordinates v (a walker start).
+
+        h from the Laplace marginal along the profile, exp(-cost(h) / 2) |det C(h)| on a fine
+        grid over the profile range (cost interpolated linearly), and w ~ N(0, spread^2 I)
+        (the local Gaussian of the profile). Drawn from the global np.random state.
+
+        Parameters
+        ----------
+        n : int
+        spread : float
+            Scale of w.
+        n_grid : int
+            Points of the h grid.
+
+        Returns
+        -------
+        ndarray, shape (n, d)
+        """
+        if self.cost is None:
+            raise RuntimeError("sample_start needs the profile cost")
+        hh = np.linspace(self.H[0], self.H[-1], n_grid)
+        _, M = self._parts(hh)
+        lw = -0.5 * np.interp(hh, self.H, self.cost) + np.sum(
+            np.log(np.abs(np.diagonal(M, axis1=1, axis2=2))), axis=1)
+        cdf = np.cumsum(np.exp(lw - lw.max()))
+        h = np.interp(np.random.rand(n), cdf / cdf[-1], hh)
+        return np.column_stack([h, spread * np.random.randn(n, self.ndim - 1)])
+
     def to_white_chain(self, chain, chunk=50000):
         """
         to_white of a chain (n_steps, n_walkers, d), in chunks of rows (memory).
@@ -329,7 +359,7 @@ def valley_basis(e):
 
 
 def build_valley_map(residuals, e, z_start, dh=0.1, dlogp_stop=25.0, h_max=50.0,
-                     residuals_batch=None, fd_step=1e-4, verbose=True):
+                     residuals_batch=None, fd_step=1e-4, verbose=True, max_nfev=None):
     """
     Profile the posterior along the direction e of whitened space and build its ValleyMap.
 
@@ -362,6 +392,9 @@ def build_valley_map(residuals, e, z_start, dh=0.1, dlogp_stop=25.0, h_max=50.0,
         Step of that central difference [whitened units].
     verbose : bool
         Print the profile.
+    max_nfev : int, optional
+        Function evaluations per profile fit (least_squares; default None: its default,
+        100 x (d - 1) for "lm" with an analytic Jacobian). A capped fit is kept as it is.
 
     Returns
     -------
@@ -387,7 +420,7 @@ def build_valley_map(residuals, e, z_start, dh=0.1, dlogp_stop=25.0, h_max=50.0,
                 return ((R[:d1] - R[d1:]) / (2.0 * fd_step)).T
         try:
             sol = least_squares(fun, y0, jac=jac, method="lm", xtol=1e-12, ftol=1e-12,
-                                gtol=1e-12)
+                                gtol=1e-12, max_nfev=max_nfev)
             J = sol.jac if residuals_batch is None else jac(sol.x)
             cov = np.linalg.inv(J.T @ J)
             Cf = np.linalg.cholesky(0.5 * (cov + cov.T))
@@ -499,6 +532,10 @@ class MCMCModel:
         Whitening map theta = whiten_L @ z + whiten_mean, and inv(whiten_L).
     valley : ValleyMap or None
         Valley-straightening coordinates of the walkers (setup_valley_map); None: off.
+    residuals_batch : callable or None
+        Optional vectorized residuals_func, Theta (n, ndim) -> R (n, N) (e.g. one stacked
+        propagation of many states), for run(vectorize=True) and the *_batch log-posteriors;
+        None: off. Assign it after construction.
     """
     def __init__(self, residuals_func, initial_params, param_priors, observed_data):
         """Store the problem; see the class docstring for the parameters."""
@@ -516,6 +553,7 @@ class MCMCModel:
         self.burn_in = None
         self.thin = None
         self.valley = None
+        self.residuals_batch = None
 
     def log_prior(self, theta):
         """
@@ -594,6 +632,39 @@ class MCMCModel:
         float
         """
         return self.log_posterior(theta)
+
+    def log_posterior_batch(self, Theta):
+        """
+        log_posterior of many points with one call of residuals_batch.
+
+        The log-prior is evaluated point by point (log_prior, so a subclass's prior applies);
+        residuals_batch only on the points inside the prior support.
+
+        Parameters
+        ----------
+        Theta : array_like, shape (n, ndim)
+            Parameters in model coordinates.
+
+        Returns
+        -------
+        ndarray, shape (n,)
+            -inf outside the prior support and where the residuals are not finite.
+        """
+        if getattr(self, "residuals_batch", None) is None:
+            raise RuntimeError("log_posterior_batch needs residuals_batch")
+        Theta = np.atleast_2d(np.asarray(Theta, dtype=float))
+        lp = np.array([self.log_prior(th) for th in Theta], dtype=float)
+        out = np.full(Theta.shape[0], -np.inf)
+        ok = np.isfinite(lp)
+        if ok.any():
+            R = np.asarray(self.residuals_batch(Theta[ok]), dtype=float)
+            out[ok] = lp[ok] - 0.5 * np.sum(R**2, axis=-1)
+        out[~np.isfinite(out)] = -np.inf
+        return out
+
+    def log_prob_batch(self, Theta):
+        """Vectorized log_prob (run with vectorize=True, whitening off)."""
+        return self.log_posterior_batch(Theta)
 
     def prior_residuals(self, theta):
         """
@@ -798,6 +869,8 @@ class MCMCModel:
         max_samples=None,
         check_every=None,
         stranded_dlogp=None,
+        vectorize=False,
+        valley_start=False,
     ):
         """
         Run the emcee ensemble sampler, then set the burn-in and thinning from tau.
@@ -852,6 +925,17 @@ class MCMCModel:
             whose median log-posterior over the second half of the run is more than this
             below the ensemble median (walkers stranded far from the posterior have a flat
             or NaN autocorrelation). Default None: all walkers.
+        vectorize : bool
+            Evaluate the walkers with one call of the *_batch log-posterior per (half-)
+            ensemble (emcee vectorize=True; needs residuals_batch), in this process, with no
+            pool: for a likelihood whose cost is mostly per call (e.g. one stacked exact
+            propagation of all the walkers). Default False: one evaluation per walker on the
+            fork pool.
+        valley_start : bool
+            With a valley map: start the walkers from approximate posterior draws in the
+            valley coordinates (ValleyMap.sample_start, w scaled by spherical_spread) instead
+            of the whitened ball mapped into them (default False). For a thin curved valley,
+            where the whitened ball lies mostly off the valley.
 
         With a valley map (setup_valley_map) the walkers move in its coordinates v (start:
         the same draws z0 + spread * N(0, I), mapped to v) with log p(z(v)) + log |dz/dv|; the
@@ -885,7 +969,9 @@ class MCMCModel:
 
             # Sample walkers in whitened space (identity covariance, scaled)
             pos = x0_white + spherical_spread * np.random.randn(n_walkers, self.ndim)
-            if valley is not None:  # the same start, in the valley coordinates
+            if valley is not None and valley_start:  # approximate posterior draws along the valley
+                pos = valley.sample_start(n_walkers, spherical_spread)
+            elif valley is not None:  # the same start, in the valley coordinates
                 pos = valley.from_white(pos)
         else:
             # Build realistic covariance from priors
@@ -922,32 +1008,54 @@ class MCMCModel:
         _FORK_MODEL = self  # inherited by the workers forked below (see _ForkedLogProb)
         self.map_start_s = time.perf_counter() - t_start  # MAP start (0 without use_optimize)
         t_sample = time.perf_counter()
-        try:
-            # Pool size: all CPUs, or the environment variable MCMC_PROCS (to share the
-            # machine between runs without oversubscribing it; the chain does not depend on it)
-            n_procs_env = int(os.environ.get("MCMC_PROCS", "0")) or None
-            with multiprocessing.get_context("fork").Pool(n_procs_env) as pool:
-                self.n_procs = pool._processes
-                print(
-                    "[Run] Using multiprocessing with fork context. Number of processes:",
-                    pool._processes,
-                )
-                self.sampler = emcee.EnsembleSampler(
-                    nwalkers=n_walkers,
-                    ndim=self.ndim,
-                    log_prob_fn=_ForkedLogProb(log_prob_name),
-                    pool=pool,
-                    moves=moves,
-                )
-                if thin_by == 1 and n_tau_target is None:
-                    self.sampler.run_mcmc(pos, n_samples, progress=True)
-                else:
-                    n_samples = self._run_blocks(
-                        pos, n_samples, thin_by, n_tau_target, max_samples, check_every,
-                        stranded_dlogp,
-                    )
-        finally:
+        if vectorize:
+            if getattr(self, "residuals_batch", None) is None:
+                raise RuntimeError("run(vectorize=True) needs residuals_batch")
             _FORK_MODEL = None
+            self.n_procs = 1
+            print("[Run] Vectorized log-posterior (residuals_batch): one call per "
+                  "half-ensemble, no pool.")
+            self.sampler = emcee.EnsembleSampler(
+                nwalkers=n_walkers,
+                ndim=self.ndim,
+                log_prob_fn=getattr(self, log_prob_name + "_batch"),
+                moves=moves,
+                vectorize=True,
+            )
+            if thin_by == 1 and n_tau_target is None:
+                self.sampler.run_mcmc(pos, n_samples, progress=True)
+            else:
+                n_samples = self._run_blocks(
+                    pos, n_samples, thin_by, n_tau_target, max_samples, check_every,
+                    stranded_dlogp,
+                )
+        else:
+            try:
+                # Pool size: all CPUs, or the environment variable MCMC_PROCS (to share the
+                # machine between runs without oversubscribing it; the chain does not depend on it)
+                n_procs_env = int(os.environ.get("MCMC_PROCS", "0")) or None
+                with multiprocessing.get_context("fork").Pool(n_procs_env) as pool:
+                    self.n_procs = pool._processes
+                    print(
+                        "[Run] Using multiprocessing with fork context. Number of processes:",
+                        pool._processes,
+                    )
+                    self.sampler = emcee.EnsembleSampler(
+                        nwalkers=n_walkers,
+                        ndim=self.ndim,
+                        log_prob_fn=_ForkedLogProb(log_prob_name),
+                        pool=pool,
+                        moves=moves,
+                    )
+                    if thin_by == 1 and n_tau_target is None:
+                        self.sampler.run_mcmc(pos, n_samples, progress=True)
+                    else:
+                        n_samples = self._run_blocks(
+                            pos, n_samples, thin_by, n_tau_target, max_samples, check_every,
+                            stranded_dlogp,
+                        )
+            finally:
+                _FORK_MODEL = None
         self.n_steps = n_samples
         # Wall time of the sampling (pool start to the last step); one log-posterior evaluation
         # per walker and step, plus the start
@@ -1360,6 +1468,31 @@ class MCMCModel:
         """
         return self.log_posterior_whitened(theta_white)
 
+    def log_prob_whitened_batch(self, Z):
+        """
+        Vectorized log_prob_whitened: rows of Z (n, ndim) -> (n,) (run with vectorize=True).
+        """
+        Z = np.atleast_2d(np.asarray(Z, dtype=float))
+        return self.log_posterior_batch(Z @ self.whiten_L.T + self.whiten_mean)
+
+    def whitened_residuals_batch(self, Z):
+        """
+        whitened_residuals of many points: residuals_batch, then prior_residuals per point.
+
+        Parameters
+        ----------
+        Z : array_like, shape (n, ndim)
+
+        Returns
+        -------
+        ndarray, shape (n, m)
+        """
+        Theta = np.atleast_2d(np.asarray(Z, dtype=float)) @ self.whiten_L.T + self.whiten_mean
+        return np.hstack(
+            [np.asarray(self.residuals_batch(Theta), dtype=float),
+             np.array([self.prior_residuals(th) for th in Theta], dtype=float)]
+        )
+
     def whitened_residuals(self, z):
         """
         Data and prior residuals at theta = whiten_L @ z + whiten_mean (residuals_func, then
@@ -1436,6 +1569,14 @@ class MCMCModel:
         z, logdet = self.valley.to_white(v)
         lp = self.log_posterior_whitened(z[0]) + logdet[0]
         return lp if np.isfinite(lp) else -np.inf
+
+    def log_prob_valley_batch(self, V):
+        """
+        Vectorized log_prob_valley: rows of V (n, ndim) -> (n,) (run with vectorize=True).
+        """
+        Z, logdet = self.valley.to_white(V)
+        lp = self.log_prob_whitened_batch(Z) + logdet
+        return np.where(np.isfinite(lp), lp, -np.inf)
 
     def save_chain(self, path=None, max_full_steps=4000, **extra):
         """
@@ -1616,14 +1757,13 @@ class MCMCModel:
         1. Least squares (trf, 3-point Jacobian, Jacobian scaling) on residuals_func stacked
            with prior_residuals, in whitened coordinates when whitening is on, from every
            start: the exact mode for Gaussian priors and this class's log_likelihood.
-        2. Polish (polish=True): L-BFGS-B (3-point gradient) on log_target from the best
-           point so far, then Powell from the better of the two, in coordinates whitened by
-           the sample covariance (after a run; else as in 1). This finds the mode for other
-           priors too (boxes, a subclass's or an assigned log_prior) and for a log_target
-           other than log_posterior. Outside the support the objective is floored (start
-           value - 1e6), so a box edge stops it; Powell, derivative-free, also reaches a mode
-           on a box face, where the finite-difference gradient of L-BFGS-B straddles the
-           edge.
+        2. Polish (polish=True): Powell (derivative-free) on log_target from the best point
+           so far, in coordinates whitened by the sample covariance (after a run; else as in
+           1). This finds the mode for other priors too (boxes, a subclass's or an assigned
+           log_prior) and for a log_target other than log_posterior. Outside the support the
+           objective is floored (start value - 1e6), so a box edge stops it; being
+           derivative-free, Powell also reaches a mode on a box face, where a
+           finite-difference gradient would straddle the edge.
 
         Starts and optima compete on log_target: the result is never worse than the best
         start.
@@ -1707,18 +1847,10 @@ class MCMCModel:
                     v = target(m + L @ u)
                     return -(v if np.isfinite(v) else floor)
 
-                sol = minimize(neg_target, np.zeros(self.ndim), method="L-BFGS-B", jac="3-point",
-                               options=dict(maxiter=2000, maxfun=50_000))
-                x1 = m + L @ sol.x
-                lp1 = target(x1)
-                cands.append((lp1, f"polish (L-BFGS-B, {'ok' if sol.success else 'stopped'})", x1))
-                # Then Powell (derivative-free) from the better point: a finite-difference
-                # gradient straddling a support edge (a mode on a box face) stalls L-BFGS-B
-                u0 = sol.x if lp1 > lp0 else np.zeros(self.ndim)
-                sol = minimize(neg_target, u0, method="Powell",
+                sol = minimize(neg_target, np.zeros(self.ndim), method="Powell",
                                options=dict(xtol=1e-8, ftol=1e-12, maxfev=20_000))
-                x2 = m + L @ sol.x
-                cands.append((target(x2), f"polish (Powell, {'ok' if sol.success else 'stopped'})", x2))
+                x1 = m + L @ sol.x
+                cands.append((target(x1), f"polish (Powell, {'ok' if sol.success else 'stopped'})", x1))
 
         best = max(range(len(cands)), key=lambda i: cands[i][0])
         theta_map = np.array(cands[best][2], dtype=float)

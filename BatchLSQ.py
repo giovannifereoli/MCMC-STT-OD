@@ -38,9 +38,10 @@ rank_cutoff=<float> multiplies that default cutoff (True = 1.0, False = no cutof
 
 The step is x0 += d when that lowers the exact MAP cost, else d/2, d/4, ... (Hartley 1961): the
 direction is always the SRIF one. halving=False takes the full step every time (the iterated
-batch before the SRIF). Optionally (make_chart) the step is solved for in curvilinear chart
-coordinates theta, x0 += to_deviation(theta), so that it follows a curved valley (the spin-pole
-rotation of case 2, extra/scenario_ISL_SH2.SymmetryChart).
+batch before the SRIF). Optionally (make_chart, default off) the step is solved for in
+curvilinear chart coordinates theta, x0 += to_deviation(theta); only the legacy
+extra/case3_bennu_popper_hierSH_radar.py uses it (1 % SH prior: from ref1, Cartesian steps
+diverge or crawl). The paper cases take Cartesian steps.
 """
 
 import numpy as np
@@ -278,8 +279,9 @@ class BatchLSQ:
         priors      list of scipy.stats.norm on the deltas about the initial x0_ref (length n_upd),
                     or None (flat; SRIF only)
         update_idx  indices of the solve-for deltas (default: all)
-        make_chart  None, or make_chart(x) -> chart about x (e.g. SymmetryChart of
-                    extra/scenario_ISL_SH2.py: jacobian_at_ref(), to_deviation(theta)). The step
+        make_chart  None (default, Cartesian steps; all paper cases), or make_chart(x) -> chart
+                    about x (SymmetryChart of SymmetryChart.py: jacobian_at_ref(),
+                    to_deviation(theta); only extra/case3_bennu_popper_hierSH_radar.py). The step
                     is then solved for in the chart coordinates theta (J -> J dx/dtheta, prior
                     linearized the same way) and applied as x0_ref += to_deviation(theta);
                     the covariance is mapped back to x. Needs all parameters solved for.
