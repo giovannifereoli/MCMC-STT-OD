@@ -13,23 +13,49 @@ the orbit).
 
 - SymmetryChart: the chart (any SH layout through sh_pairs; default degree 2, C20..S22 at 7..11).
 - IdentityChart: the same interface with delta = 0 (theta = dx, plain Cartesian sampling).
+- MCMCModelChart: the MCMC sampler whose parameters are chart coordinates theta (log-prior in
+  theta with the chart Jacobian, |delta| < pi).
 - sh_layout(n_max, m_max): names and (i_C, i_S, m) pairs of an SH block after r0, v0, GM.
 
-Used by case2_bennu_popper.py, case3_bennu_popper_hierSH.py and the extra/ scripts
+Used by case2_bennu_popper.py, Hierarchical.py (Case 3) and the extra/ scripts
 (extra/scenario_ISL_SH2.py re-exports these names).
 """
 
 import numpy as np
 
+from MCMC import MCMCModel
+
+
 def sh_layout(n_max, m_max=None, n_min=2, offset=7):
     """
-    Names and rotation pairs of a spherical-harmonic block [C_n0, C_n1, S_n1, ..., C_nm, S_nm]
-    for n = n_min..n_max, m = 1..min(n, m_max), starting at index `offset` of the state
-    (7 = after r0, v0, GM).
+    Names and rotation pairs of a spherical-harmonic block in the state vector.
 
-    Returns (names, pairs): names = ["C20", "C21", "S21", ...]; pairs = ((i_C, i_S, m), ...),
-    one per tesseral / sectoral pair (zonals are invariant under g_delta). sh_layout(2) is the
-    degree-2 layout of the scenario scripts: names C20..S22 at 7..11, pairs ((8, 9, 1), (10, 11, 2)).
+    The block is [C_n0, C_n1, S_n1, ..., C_nm, S_nm] for n = n_min..n_max and
+    m = 1..min(n, m_max), starting at index `offset` of the state.
+
+    Parameters
+    ----------
+    n_max : int
+        Highest degree.
+    m_max : int, optional
+        Highest order (default n_max: the full field).
+    n_min : int, default 2
+        Lowest degree.
+    offset : int, default 7
+        Index of the first coefficient in the state (7: after r0, v0, GM).
+
+    Returns
+    -------
+    names : list of str
+        Coefficient names in state order, e.g. ["C20", "C21", "S21", "C22", "S22"].
+    pairs : tuple of (int, int, int)
+        (i_C, i_S, m) per tesseral or sectoral pair: state indices of C_nm and S_nm and the
+        order m (the zonals C_n0 are invariant under g_delta and are not listed).
+
+    Examples
+    --------
+    sh_layout(2) is the degree-2 layout of the scenario scripts: names C20..S22 at 7..11,
+    pairs ((8, 9, 1), (10, 11, 2)).
     """
     m_max = n_max if m_max is None else int(m_max)
     names, pairs, i = [], [], int(offset)
@@ -81,6 +107,23 @@ class SymmetryChart:
         Indices of each (C_nm, S_nm) pair in the state and its order m >= 1. Default: the
         degree-2 layout DEGREE2_SH_PAIRS = ((8, 9, 1), (10, 11, 2)). The pairs are rotated in
         arrays with at least max index + 1 columns; shorter arrays (r, v only) rotate r and v.
+
+    Attributes
+    ----------
+    pole : ndarray, shape (3,)
+        Unit spin axis.
+    rho_ref : float
+        Distance of r_ref from the spin axis.
+    e_rho, e_phi : ndarray, shape (3,)
+        Unit vectors from the axis to r_ref and along the symmetry orbit (pole x e_rho).
+    n_sh_full : int
+        Width of the arrays that carry the SH block (max pair index + 1).
+
+    Raises
+    ------
+    ValueError
+        If an order m is below 1, the pair indices repeat or fall before index 7, or x_ref does
+        not match the layout.
     """
 
     def __init__(self, x_ref, pole, sh_pairs=None):
@@ -105,15 +148,57 @@ class SymmetryChart:
         self.e_phi = np.cross(self.pole, self.e_rho)
 
     def _rot3(self, v, c, s):
-        """Rodrigues rotation of vectors v (..., 3) about the pole, cos / sin arrays (...)."""
+        """
+        Rodrigues rotation about the pole.
+
+        Parameters
+        ----------
+        v : ndarray, shape (..., 3)
+            Vectors.
+        c, s : ndarray, shape (...)
+            Cosine and sine of the rotation angle.
+
+        Returns
+        -------
+        ndarray, shape (..., 3)
+            R(angle) v.
+        """
         p = self.pole
         return v * c[..., None] + np.cross(p, v) * s[..., None] + p * ((v @ p) * (1.0 - c))[..., None]
 
     def _carries_sh(self, X):
+        """
+        Whether states carry the SH block.
+
+        Parameters
+        ----------
+        X : ndarray, shape (..., k)
+            States.
+
+        Returns
+        -------
+        bool
+            True when the chart has SH pairs and k >= n_sh_full.
+        """
         return bool(self.sh_pairs) and X.shape[-1] >= self.n_sh_full
 
     def rotate(self, X, ang):
-        """g_ang(X): r, v (and each (C_nm, S_nm) pair by m ang if X carries the SH block) rotated by ang (broadcast)."""
+        """
+        Apply the symmetry g_ang to states.
+
+        Parameters
+        ----------
+        X : array_like, shape (..., n) or (..., 6)
+            States (absolute; or r, v only).
+        ang : float or array_like, shape (...)
+            Rotation angle about the pole [rad], broadcast against X.shape[:-1].
+
+        Returns
+        -------
+        ndarray, shape of X
+            r and v rotated by ang; if X carries the SH block, each (C_nm, S_nm) pair rotated by
+            m ang; GM and the zonals unchanged.
+        """
         X = np.asarray(X, dtype=float)
         ang = np.broadcast_to(np.asarray(ang, dtype=float), X.shape[:-1])
         c, s = np.cos(ang), np.sin(ang)
@@ -131,21 +216,69 @@ class SymmetryChart:
         return out
 
     def angle(self, theta):
-        """delta = theta_pos . e_phi / rho_ref."""
+        """
+        Rotation angle of chart coordinates.
+
+        Parameters
+        ----------
+        theta : array_like, shape (..., n)
+            Chart coordinates.
+
+        Returns
+        -------
+        ndarray, shape (...)
+            delta = theta[..., :3] . e_phi / rho_ref [rad].
+        """
         return (np.asarray(theta, dtype=float)[..., :3] @ self.e_phi) / self.rho_ref
 
     def slice_deviation(self, theta):
-        """ds: theta without its e_phi position component."""
+        """
+        Deviation on the slice.
+
+        Parameters
+        ----------
+        theta : array_like, shape (..., n)
+            Chart coordinates.
+
+        Returns
+        -------
+        ndarray, shape (..., n)
+            ds: theta with its e_phi position component removed.
+        """
         ds = np.array(theta, dtype=float)
         ds[..., :3] -= (ds[..., :3] @ self.e_phi)[..., None] * self.e_phi
         return ds
 
     def to_deviation(self, theta):
-        """dx = g_delta(x_ref + ds) - x_ref."""
+        """
+        Cartesian deviation of chart coordinates.
+
+        Parameters
+        ----------
+        theta : array_like, shape (..., n)
+            Chart coordinates.
+
+        Returns
+        -------
+        ndarray, shape (..., n)
+            dx = g_delta(x_ref + ds) - x_ref (delta = angle(theta), ds = slice_deviation(theta)).
+        """
         return self.rotate(self.x_ref + self.slice_deviation(theta), self.angle(theta)) - self.x_ref
 
     def from_deviation(self, dx):
-        """Inverse of to_deviation (delta = azimuth of r about the pole, from r_ref)."""
+        """
+        Chart coordinates of a Cartesian deviation (inverse of to_deviation).
+
+        Parameters
+        ----------
+        dx : array_like, shape (..., n)
+            Deviations about x_ref.
+
+        Returns
+        -------
+        ndarray, shape (..., n)
+            theta; delta is the azimuth of r about the pole, measured from r_ref (|delta| <= pi).
+        """
         x = self.x_ref + np.asarray(dx, dtype=float)
         ang = np.arctan2(x[..., :3] @ self.e_phi, x[..., :3] @ self.e_rho)
         theta = self.rotate(x, -ang) - self.x_ref
@@ -153,18 +286,56 @@ class SymmetryChart:
         return theta
 
     def azimuth(self, dx):
-        """Arc angle delta of absolute deviations dx (the angle part of from_deviation)."""
+        """
+        Rotation angle of a Cartesian deviation (the angle part of from_deviation).
+
+        Parameters
+        ----------
+        dx : array_like, shape (..., n)
+            Deviations about x_ref.
+
+        Returns
+        -------
+        ndarray, shape (...)
+            Azimuth delta of x_ref + dx about the pole, from r_ref [rad].
+        """
         x = self.x_ref + np.asarray(dx, dtype=float)
         return np.arctan2(x[..., :3] @ self.e_phi, x[..., :3] @ self.e_rho)
 
     def log_jacobian(self, theta):
-        """log|det d dx / d theta| = log(1 + ds.e_rho / rho_ref) (nan beyond the axis)."""
+        """
+        Log-Jacobian of the chart map theta -> dx.
+
+        Parameters
+        ----------
+        theta : array_like, shape (..., n)
+            Chart coordinates.
+
+        Returns
+        -------
+        ndarray, shape (...)
+            log|det d dx / d theta| = log(1 + ds.e_rho / rho_ref); NaN beyond the spin axis
+            (ds.e_rho < -rho_ref), where the map is not one-to-one.
+        """
         a = self.slice_deviation(theta)[..., :3] @ self.e_rho
         with np.errstate(invalid="ignore", divide="ignore"):
             return np.log1p(a / self.rho_ref)
 
     def generator(self, X):
-        """d g_delta(X) / d delta at delta = 0."""
+        """
+        Infinitesimal generator of the symmetry.
+
+        Parameters
+        ----------
+        X : array_like, shape (..., n) or (..., 6)
+            States (absolute; or r, v only).
+
+        Returns
+        -------
+        ndarray, shape of X
+            d g_delta(X) / d delta at delta = 0: pole x r, pole x v and, if X carries the SH
+            block, m (-S_nm, C_nm) per pair.
+        """
         X = np.asarray(X, dtype=float)
         t = np.zeros_like(X)
         t[..., 0:3] = np.cross(self.pole, X[..., 0:3])
@@ -178,7 +349,15 @@ class SymmetryChart:
         return t
 
     def jacobian_at_ref(self):
-        """d dx / d theta at theta = 0: I + (generator without position) e_phi^T / rho_ref."""
+        """
+        Jacobian of the chart map at the reference.
+
+        Returns
+        -------
+        ndarray, shape (n, n)
+            d dx / d theta at theta = 0: I + t e_phi^T / rho_ref, t = generator(x_ref) without
+            its position part (the position part of e_phi is the arc-length direction).
+        """
         t = self.generator(self.x_ref)
         t[:3] = 0.0
         e = np.zeros(self.x_ref.size)
@@ -187,28 +366,254 @@ class SymmetryChart:
 
 
 class IdentityChart:
-    """theta = dx (plain sampling, plain STT): the SymmetryChart interface with delta = 0."""
+    """
+    The SymmetryChart interface with theta = dx and delta = 0 (plain Cartesian sampling and
+    plain STT evaluation, no symmetry used).
+
+    Parameters
+    ----------
+    x_ref : array_like, shape (n,)
+        Reference state (deviations are about it).
+    """
 
     def __init__(self, x_ref):
         self.x_ref = np.asarray(x_ref, dtype=float).copy()
 
     def rotate(self, X, ang):
+        """
+        Identity in place of the symmetry g_ang.
+
+        Parameters
+        ----------
+        X : array_like, shape (..., k)
+            States.
+        ang : float or array_like
+            Ignored.
+
+        Returns
+        -------
+        ndarray, shape of X
+            A float copy of X.
+        """
         return np.array(X, dtype=float)
 
     def angle(self, theta):
+        """
+        Rotation angle of chart coordinates: always 0.
+
+        Parameters
+        ----------
+        theta : array_like, shape (..., n)
+            Chart coordinates (= deviations).
+
+        Returns
+        -------
+        ndarray, shape (...)
+            Zeros.
+        """
         return np.zeros(np.shape(theta)[:-1])
 
     def slice_deviation(self, theta):
+        """
+        Deviation on the slice: theta itself.
+
+        Parameters
+        ----------
+        theta : array_like, shape (..., n)
+            Chart coordinates.
+
+        Returns
+        -------
+        ndarray, shape (..., n)
+            A float copy of theta.
+        """
         return np.array(theta, dtype=float)
 
     def to_deviation(self, theta):
+        """
+        Cartesian deviation of chart coordinates: dx = theta.
+
+        Parameters
+        ----------
+        theta : array_like, shape (..., n)
+            Chart coordinates.
+
+        Returns
+        -------
+        ndarray, shape (..., n)
+            A float copy of theta.
+        """
         return np.array(theta, dtype=float)
 
     def from_deviation(self, dx):
+        """
+        Chart coordinates of a Cartesian deviation: theta = dx.
+
+        Parameters
+        ----------
+        dx : array_like, shape (..., n)
+            Deviations about x_ref.
+
+        Returns
+        -------
+        ndarray, shape (..., n)
+            A float copy of dx.
+        """
         return np.array(dx, dtype=float)
 
     def log_jacobian(self, theta):
+        """
+        Log-Jacobian of the chart map: 0 (the map is the identity).
+
+        Parameters
+        ----------
+        theta : array_like, shape (..., n)
+            Chart coordinates.
+
+        Returns
+        -------
+        ndarray, shape (...)
+            Zeros.
+        """
         return np.zeros(np.shape(theta)[:-1])
 
     def jacobian_at_ref(self):
+        """
+        Jacobian of the chart map at the reference.
+
+        Returns
+        -------
+        ndarray, shape (n, n)
+            The identity matrix.
+        """
         return np.eye(self.x_ref.size)
+
+
+class MCMCModelChart(MCMCModel):
+    """
+    MCMC sampler (MCMC.MCMCModel) whose parameters are chart coordinates theta.
+
+    The priors are independent priors on the Cartesian deviation dx = chart.to_deviation(theta)
+    about the chart's reference: Gaussians (scipy norm) or boxes (scipy uniform, e.g. the
+    uniform SH prior of Case 2b). The log-prior in theta adds the chart log-Jacobian. Both are
+    evaluated with numpy (the same value as the sum of the logpdf). theta is restricted to
+    |delta| < pi: x(theta) is 2 pi periodic in delta, and without the cut the MAP search can
+    land on a copy of the posterior one period away.
+
+    Parameters
+    ----------
+    residuals_func : callable
+        residuals_func(theta) -> normalized residuals (the log-likelihood is -|r|^2 / 2).
+    initial_params : array_like, shape (n,)
+        Starting theta.
+    param_priors : sequence of scipy.stats frozen distributions, length n
+        Priors on dx (norm or uniform).
+    observed_data : array_like
+        Measurements (passed to MCMCModel).
+    chart : SymmetryChart or IdentityChart
+        Chart of theta about the reference state.
+
+    Attributes
+    ----------
+    LP_FLOOR : float
+        Floor of the log-probability while optimize_initial_guess runs (see there).
+    """
+
+    def __init__(self, residuals_func, initial_params, param_priors, observed_data, chart):
+        super().__init__(residuals_func, initial_params, param_priors, observed_data)
+        self.chart = chart
+        self._prior_mean = np.array([p.mean() for p in param_priors], dtype=float)
+        self._prior_std = np.array([p.std() for p in param_priors], dtype=float)
+        self._unif = np.array([p.dist.name == "uniform" for p in param_priors], dtype=bool)
+        if self._unif.any():  # boxes [lo, hi] on these, Gaussians on the others
+            support = np.array([p.support() for p in param_priors], dtype=float)
+            self._lo, self._hi = support[self._unif, 0], support[self._unif, 1]
+            g = ~self._unif
+            self._prior_norm = -np.sum(np.log(self._prior_std[g] * np.sqrt(2.0 * np.pi))) - np.sum(
+                np.log(self._hi - self._lo)
+            )
+        else:
+            self._prior_norm = -np.sum(np.log(self._prior_std * np.sqrt(2.0 * np.pi)))
+
+    def log_prior(self, theta):
+        """
+        Log-prior density of chart coordinates.
+
+        Parameters
+        ----------
+        theta : array_like, shape (n,)
+            Chart coordinates.
+
+        Returns
+        -------
+        float
+            Sum of the prior log-densities of dx = chart.to_deviation(theta) plus the chart
+            log-Jacobian; -inf for |delta| >= pi, beyond the spin axis or outside a box.
+        """
+        theta = np.asarray(theta, dtype=float)
+        if abs(float(self.chart.angle(theta))) >= np.pi:  # one period of g_delta (one-to-one)
+            return -np.inf
+        lj = float(self.chart.log_jacobian(theta))
+        if not np.isfinite(lj):
+            return -np.inf
+        if self._unif.any():
+            dx = self.chart.to_deviation(theta)
+            du = dx[self._unif]
+            if np.any(du < self._lo) or np.any(du > self._hi):
+                return -np.inf
+            g = ~self._unif
+            z = (dx[g] - self._prior_mean[g]) / self._prior_std[g]
+        else:
+            z = (self.chart.to_deviation(theta) - self._prior_mean) / self._prior_std
+        return self._prior_norm - 0.5 * float(z @ z) + lj
+
+    def optimize_initial_guess(self, *args, **kwargs):
+        """
+        MCMCModel.optimize_initial_guess without the prior bounds by default, and with a finite
+        floor LP_FLOOR on the log-probability while it runs (emcee still sees -inf).
+
+        Outside the support (|delta| >= pi, outside a uniform box) the log-probability is -inf:
+        Powell's Brent line search turns it into NaN parabolic steps, and its bounded line
+        search (used with bounds) never compares with the current point, so on a box prior,
+        whose whitened image spans thousands of posterior sigmas, it returns a point on the
+        -inf plateau. Unbounded Brent on the floored objective brackets from the current point.
+
+        Parameters
+        ----------
+        *args, **kwargs
+            Passed to MCMCModel.optimize_initial_guess (use_bounds_from_priors defaults to
+            False here).
+
+        Returns
+        -------
+        The return value of MCMCModel.optimize_initial_guess.
+        """
+        kwargs.setdefault("use_bounds_from_priors", False)
+        self._lp_floor = self.LP_FLOOR
+        try:
+            return super().optimize_initial_guess(*args, **kwargs)
+        finally:
+            self._lp_floor = None
+
+    LP_FLOOR = -1e30
+    _lp_floor = None
+
+    def log_prob_whitened(self, theta_white):
+        """
+        Log-posterior in whitened coordinates (MCMCModel.log_prob_whitened), floored at
+        LP_FLOOR (also for NaN) while optimize_initial_guess runs.
+
+        Parameters
+        ----------
+        theta_white : array_like, shape (n,)
+            Whitened chart coordinates.
+
+        Returns
+        -------
+        float
+            Log-posterior; LP_FLOOR where it is below the floor or NaN during the MAP search.
+        """
+        lp = super().log_prob_whitened(theta_white)
+        if self._lp_floor is not None and not lp > self._lp_floor:  # also NaN
+            return self._lp_floor
+        return lp

@@ -121,7 +121,6 @@ from BatchLSQ import BatchLSQ
 from get_CS_unnormalized import bennu_10_10, bennu_spin_spice
 from extra.scenario_ISL_SH2 import (
     Degree2Gravity,
-    MCMCModelChart,
     _Rx_act,
     _Rz_act,
     _Tee,
@@ -135,7 +134,7 @@ from extra.scenario_ISL_SH2 import (
     range_rangerate_and_partials,
 )
 from STTPropagationND import STTPropagatorND
-from SymmetryChart import IdentityChart, SymmetryChart
+from SymmetryChart import IdentityChart, MCMCModelChart, SymmetryChart
 
 MCMCPlots.SHOW_FIGS = True  # plt.show() after each figure is saved
 

@@ -42,14 +42,33 @@ batch before the SRIF). Optionally (make_chart, default off) the step is solved 
 curvilinear chart coordinates theta, x0 += to_deviation(theta); only the legacy
 extra/case3_bennu_popper_hierSH_radar.py uses it (1 % SH prior: from ref1, Cartesian steps
 diverge or crawl). The paper cases take Cartesian steps.
+
+gn_with_vce(...) is the same batch with hierarchical prior scales (Hierarchical.py): the SRIF is
+rerun with the prior sd of a block of parameters re-estimated by variance component estimation
+until it stops changing (paper Case 3: the degree-2 SH coefficients).
 """
 
 import numpy as np
 from scipy.linalg import solve_triangular
+from scipy.stats import norm
 
 
 def _prior_moments(priors, n_upd):
-    """Prior mean / sigma of the solve-for deltas (flat prior when `priors` is None)."""
+    """
+    Prior mean and sd of the solve-for deltas.
+
+    Parameters
+    ----------
+    priors : list of scipy.stats frozen distributions, length n_upd, or None
+        Priors of the deltas; None: flat.
+    n_upd : int
+        Number of solve-for deltas.
+
+    Returns
+    -------
+    prior_mean, prior_sig : ndarray, shape (n_upd,)
+        Means and sds (0 and inf for a flat prior).
+    """
     if priors is None:
         return np.zeros(n_upd), np.full(n_upd, np.inf)
     prior_mean = np.array([p.mean() for p in priors], dtype=float)
@@ -58,7 +77,23 @@ def _prior_moments(priors, n_upd):
 
 
 def _embed_cov(cov_upd, update_idx, n):
-    """Full n x n covariance, infinite variance for the parameters not solved for."""
+    """
+    Covariance of the full state from that of the solve-for parameters.
+
+    Parameters
+    ----------
+    cov_upd : ndarray, shape (n_upd, n_upd)
+        Covariance of the solve-for parameters.
+    update_idx : ndarray of int, shape (n_upd,)
+        Their indices in the state.
+    n : int
+        Size of the state.
+
+    Returns
+    -------
+    ndarray, shape (n, n)
+        cov_upd on update_idx, inf elsewhere (parameters not solved for).
+    """
     cov_full = np.full((n, n), np.inf)
     cov_full[np.ix_(update_idx, update_idx)] = cov_upd
     return cov_full
@@ -108,7 +143,21 @@ def srif_solve(R0, z0, J, r, row_blocks=None, rcond=None):
 
 
 def udu_factor(P):
-    """U D U^T factorization of a symmetric positive definite P (U unit upper triangular)."""
+    """
+    U D U^T factorization of a symmetric positive definite matrix.
+
+    Parameters
+    ----------
+    P : array_like, shape (n, n)
+        Symmetric positive definite matrix (not modified).
+
+    Returns
+    -------
+    U : ndarray, shape (n, n)
+        Unit upper triangular factor.
+    D : ndarray, shape (n,)
+        Diagonal factor.
+    """
     P = np.array(P, dtype=float)
     n = P.shape[0]
     U, D = np.eye(n), np.zeros(n)
@@ -165,16 +214,35 @@ class BatchLSQ:
     """
     Batch MAP estimate of the initial state (and parameters) from one pass of measurements.
 
-    propagator   STTPropagatorND-like: propagate(x0, t_eval, ...) -> (sol, stts) with stts[1]
-                 the STMs
-    tau          (N,) epochs [s since start]
-    sc_state     (N, >=rel_dim) observer state at tau, same frame as the propagated state
-    y_obs        (2N,) stacked measurement pairs
-    sigma        (sigma of the even rows, sigma of the odd rows)
-    obs_weights  (2N,) visibility weights
-    measurement  rel (N, rel_dim) -> (a, b, da_drel, db_drel)
-    rel_dim      3 = line of sight (angles), 6 = relative position and velocity (Doppler)
-    wrap         applied to the even-row residuals (e.g. wrap_to_pi for RA), or None
+    Parameters
+    ----------
+    propagator : object
+        STTPropagatorND-like: ``propagate(x0=x0, t_eval=tau, **kw) -> (sol, stts)``, sol with
+        ``status`` and ``y`` (n, N), stts[1] the STMs Phi(t_k, t0) (N, n, n) or flattened.
+    tau : ndarray, shape (N,)
+        Measurement epochs [s since the initial epoch].
+    sc_state : ndarray, shape (N, >= rel_dim)
+        Observer state at tau, in the frame of the propagated state.
+    y_obs : ndarray, shape (2N,)
+        Stacked measurement pairs [a0, b0, a1, b1, ...].
+    sigma : tuple of float
+        (sigma of the even rows a, sigma of the odd rows b).
+    obs_weights : ndarray, shape (2N,)
+        Visibility weights of the rows (0: not visible, the epoch is skipped by the SRIF).
+    measurement : callable
+        ``measurement(rel) -> (a, b, da_drel, db_drel)`` for the relative states rel
+        (N, rel_dim); a, b (N,), the partials (N, rel_dim).
+    rel_dim : int, optional
+        3: line of sight (angles); 6: relative position and velocity (range, range rate).
+    wrap : callable or None, optional
+        Applied to the even-row residuals (e.g. wrap_to_pi for RA).
+
+    Attributes
+    ----------
+    w : ndarray, shape (2N,)
+        Sigma of each row.
+    epoch_rows : list of ndarray
+        Row pairs of the epochs with a nonzero weight (the SRIF row blocks).
     """
 
     def __init__(
@@ -210,12 +278,36 @@ class BatchLSQ:
     # ------------------------------------------------------------------ model pieces
 
     def _model(self, x):
-        """Measurement model at the propagated states x (N, >=rel_dim)."""
+        """
+        Measurement model at the propagated states.
+
+        Parameters
+        ----------
+        x : ndarray, shape (N, >= rel_dim)
+            Propagated states at tau.
+
+        Returns
+        -------
+        tuple
+            measurement(x[:, :rel_dim] - sc_state[:, :rel_dim]): (a, b, da_drel, db_drel).
+        """
         rel = x[:, : self.rel_dim] - self.sc_state[:, : self.rel_dim]
         return self.measurement(rel)
 
     def _residuals(self, y0, y1):
-        """Normalized, visibility-weighted residuals (2N,)."""
+        """
+        Normalized, visibility-weighted residuals.
+
+        Parameters
+        ----------
+        y0, y1 : ndarray, shape (N,)
+            Computed even-row and odd-row measurements.
+
+        Returns
+        -------
+        ndarray, shape (2N,)
+            (y_obs - y) / sigma * obs_weights (even rows through wrap).
+        """
         res = np.empty_like(self.y_obs)
         d0 = self.y_obs[0::2] - y0
         res[0::2] = self.wrap(d0) if self.wrap is not None else d0
@@ -223,7 +315,24 @@ class BatchLSQ:
         return res / self.w * self.obs_weights
 
     def _jacobian(self, dy0, dy1, Phi, update_idx):
-        """Normalized Jacobian wrt the solve-for deltas at t0 (2N x n_upd), STM chain rule."""
+        """
+        Normalized Jacobian of the measurements with respect to the solve-for deltas at t0.
+
+        Parameters
+        ----------
+        dy0, dy1 : ndarray, shape (N, rel_dim)
+            Partials of the even-row and odd-row measurements with respect to the relative
+            state.
+        Phi : ndarray, shape (N, n, n)
+            STMs Phi(t_k, t0).
+        update_idx : ndarray of int, shape (n_upd,)
+            Solve-for indices.
+
+        Returns
+        -------
+        ndarray, shape (2N, n_upd)
+            H_k Phi(t_k, t0) per epoch (STM chain rule), divided by sigma and weighted.
+        """
         n = Phi.shape[1]
         J = np.zeros((2 * len(self.tau), len(update_idx)), dtype=float)
         for k in range(len(self.tau)):
@@ -237,7 +346,30 @@ class BatchLSQ:
         return J * self.obs_weights[:, None]
 
     def _linearize(self, x0, update_idx, prop_kw):
-        """Propagate x0 with its STMs: whitened residuals r (2N,) and Jacobian J (2N, n_upd)."""
+        """
+        Propagate a reference with its STMs and linearize the measurements about it.
+
+        Parameters
+        ----------
+        x0 : ndarray, shape (n,)
+            Reference state at t0.
+        update_idx : ndarray of int, shape (n_upd,)
+            Solve-for indices.
+        prop_kw : dict
+            Keyword arguments of propagator.propagate (rtol, atol, method).
+
+        Returns
+        -------
+        r : ndarray, shape (2N,)
+            Whitened residuals.
+        J : ndarray, shape (2N, n_upd)
+            Whitened Jacobian.
+
+        Raises
+        ------
+        RuntimeError
+            If the propagation fails.
+        """
         n = x0.size
         N = len(self.tau)
         sol, stts = self.propagator.propagate(x0=x0, t_eval=self.tau, **prop_kw)
@@ -268,31 +400,73 @@ class BatchLSQ:
         halving=True,
     ):
         """
-        Iterated batch (Gauss-Newton). Each iteration:
-        1) whitened residuals r and Jacobian J at t0 of the current x0_ref (STM chain rule)
-        2) linearized MAP step d: srif_solve (solver="srif") or ud_solve (solver="ud")
-        3) stop when the step norm < tol (the step is applied)
-        4) x0_ref += embed(d), the step halved until the MAP cost (exact: the trial reference is
-           propagated, and its r and J are those of the next iteration) decreases; at most
-           max_halvings halvings, then stop
+        Iterated batch (Gauss-Newton with step halving) about a propagated reference.
 
-        priors      list of scipy.stats.norm on the deltas about the initial x0_ref (length n_upd),
-                    or None (flat; SRIF only)
-        update_idx  indices of the solve-for deltas (default: all)
-        make_chart  None (default, Cartesian steps; all paper cases), or make_chart(x) -> chart
-                    about x (SymmetryChart of SymmetryChart.py: jacobian_at_ref(),
-                    to_deviation(theta); only extra/case3_bennu_popper_hierSH_radar.py). The step
-                    is then solved for in the chart coordinates theta (J -> J dx/dtheta, prior
-                    linearized the same way) and applied as x0_ref += to_deviation(theta);
-                    the covariance is mapped back to x. Needs all parameters solved for.
-        rank_cutoff True: solve R d = z with the default singular-value cutoff of numpy.linalg.lstsq
-                    (eps * max(m, n), m = 2N measurement rows + finite prior rows), as the batch
-                    before the SRIF did (SRIF only); a float: that many times this default cutoff
-                    (True = 1.0); False: no cutoff
-        halving     False: always take the full step (no MAP-cost check), as the batch before the
-                    SRIF did
+        Each iteration:
 
-        Returns x0_ref1, delta_hat1 (sum of the steps), cov1 (n x n, inf outside update_idx).
+        1. whitened residuals r and Jacobian J at t0 of the current x0_ref (STM chain rule);
+        2. linearized MAP step d: srif_solve (solver="srif") or ud_solve (solver="ud");
+        3. stop when the step norm is below tol (the step is applied);
+        4. x0_ref += embed(d), the step halved until the exact MAP cost decreases (the trial
+           reference is propagated, and its r and J are those of the next iteration); at most
+           max_halvings halvings, then stop.
+
+        Parameters
+        ----------
+        x0_ref : array_like, shape (n,)
+            Initial reference state (the priors are anchored to it).
+        priors : list of scipy.stats.norm, length n_upd, or None, optional
+            Priors of the solve-for deltas about the initial x0_ref (only their mean and sd are
+            used). None: flat (SRIF only).
+        update_idx : array_like of int, optional
+            Indices of the solve-for parameters (default: all n).
+        max_iter : int, optional
+            Maximum number of Gauss-Newton iterations.
+        tol : float, optional
+            Stop when the norm of the step d (raw units) is below tol.
+        rtol, atol : float, optional
+            Integration tolerances, passed to the propagator.
+        method : str, optional
+            Integration method, passed to the propagator.
+        verbose : bool, optional
+            Print the MAP cost and step of each iteration.
+        solver : {"srif", "ud"}, optional
+            Square-root information filter (Householder) or Bierman U-D updates (needs a finite
+            prior sd on every solve-for parameter).
+        make_chart : callable or None, optional
+            None (default): Cartesian steps (all paper cases). ``make_chart(x) -> chart`` about
+            x (SymmetryChart: jacobian_at_ref(), to_deviation(theta); only
+            extra/case3_bennu_popper_hierSH_radar.py): the step is solved for in the chart
+            coordinates theta (J -> J dx/dtheta, prior linearized the same way) and applied as
+            x0_ref += to_deviation(theta); the covariance is mapped back to x. Needs all
+            parameters solved for.
+        max_halvings : int, optional
+            Maximum number of halvings of one step.
+        rank_cutoff : bool or float, optional
+            True: solve R d = z with the default singular-value cutoff of numpy.linalg.lstsq
+            (eps * max(m, n), m = 2N measurement rows + finite prior rows), as the batch before
+            the SRIF did (SRIF only); a float: that many times this default cutoff (True = 1.0);
+            False: no cutoff.
+        halving : bool, optional
+            False: always take the full step (no MAP-cost check), as the batch before the SRIF
+            did.
+
+        Returns
+        -------
+        x0_ref1 : ndarray, shape (n,)
+            Final reference (the MAP estimate).
+        delta_hat1 : ndarray, shape (n,)
+            Sum of the steps, x0_ref1 - x0_ref.
+        cov1 : ndarray, shape (n, n)
+            Covariance of the last linearization; inf outside update_idx.
+
+        Raises
+        ------
+        ValueError
+            On an unknown solver, make_chart with a partial update_idx, solver "ud" with a flat
+            prior, or rank_cutoff with solver "ud".
+        RuntimeError
+            If the propagation of a reference fails.
         """
         if solver not in ("srif", "ud"):
             raise ValueError(f"solver = {solver!r}: 'srif' or 'ud'")
@@ -387,3 +561,86 @@ class BatchLSQ:
         # Post-fit residuals are plotted by the scenario scripts (MCMCPlots.plot_mcmc_residuals),
         # batch and MCMC MAP together, so no batch-only figure is produced here.
         return x0_ref, delta_total, _embed_cov(cov_upd, update_idx, n)
+
+    # ------------------------------------------------------------------ variance components
+
+    def gn_with_vce(
+        self,
+        hier,
+        x_prior,
+        sig_prior,
+        x_start=None,
+        P_start=None,
+        s0=None,
+        vce_tol=1e-3,
+        vce_max_iter=30,
+        vce_verbose=True,
+        **gn_kwargs,
+    ):
+        """
+        Iterated batch with hierarchical prior scales: variance component estimation
+        (Hierarchical.HierarchicalPrior.vce) with gn_with_stm as the SRIF.
+
+        Each SRIF has the independent Gaussian prior N(x_prior, diag(sig^2)) on all parameters,
+        sig = sig_prior except on the block hier.idx, where it is hier.sd(s), and starts from
+        the last converged SRIF (the first from x_start).
+
+        Parameters
+        ----------
+        hier : Hierarchical.HierarchicalPrior
+            Hierarchical block: indices, prior mean, groups and hyperprior of ln sigma.
+        x_prior : array_like, shape (n,)
+            Prior mean of the state; on the block it must equal hier.mean.
+        sig_prior : array_like, shape (n,)
+            Prior sd of the parameters outside the block (the block entries are ignored).
+        x_start : array_like, shape (n,), optional
+            SRIF estimate at s0 (iteration 0; e.g. the Stage-1 fixed-prior SRIF), or, with
+            P_start None, the start of the SRIF run here at s0. Default x_prior.
+        P_start : array_like, shape (n, n), optional
+            Covariance of x_start. None: the SRIF at s0 is run here.
+        s0 : array_like, shape (G,), optional
+            Log prior sds of the start. Default hier.hyper_loc.
+        vce_tol : float, optional
+            Stop when no ln sigma_g changes by more than vce_tol in an update.
+        vce_max_iter : int, optional
+            Maximum number of updates.
+        vce_verbose : bool, optional
+            Print each update (redundancies and sigma / exp(hyper_loc)).
+        **gn_kwargs
+            Passed to every gn_with_stm call (max_iter, tol, rtol, atol, method, solver,
+            verbose, ...); not x0_ref or priors, which are set here.
+
+        Returns
+        -------
+        Hierarchical.VCEResult
+            s* (``s``), the SRIF at s* (``x`` = x_lin, the expansion point, and ``P``), the
+            sensitivity ``M`` = dx / ds and ``Sigma_s``, with start_covariance() and
+            centring() for the MCMC.
+
+        Raises
+        ------
+        ValueError
+            If x_prior on the block differs from hier.mean.
+        """
+        x_prior = np.asarray(x_prior, dtype=float)
+        sig_prior = np.asarray(sig_prior, dtype=float)
+        if not np.array_equal(x_prior[hier.idx], hier.mean):
+            raise ValueError("x_prior on the block differs from the hierarchical prior mean")
+
+        def srif(s, x_from):
+            sig = sig_prior.copy()
+            sig[hier.idx] = hier.sd(s)
+            x_hat, _, P = self.gn_with_stm(
+                x0_ref=x_from, priors=[norm(loc=m, scale=w) for m, w in zip(x_prior - x_from, sig)], **gn_kwargs
+            )
+            return x_hat, P
+
+        return hier.vce(
+            srif,
+            x_prior.copy() if x_start is None else np.asarray(x_start, dtype=float),
+            P_start,
+            s0=s0,
+            tol=vce_tol,
+            max_iter=vce_max_iter,
+            verbose=vce_verbose,
+        )

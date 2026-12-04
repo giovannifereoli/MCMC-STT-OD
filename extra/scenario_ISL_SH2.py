@@ -85,7 +85,7 @@ from get_CS_unnormalized import bennu_10_10
 from GMM import GMM, position_prediction_history
 from MCMC import MCMCModel
 from STTPropagationND import STTPropagatorND
-from SymmetryChart import IdentityChart, SymmetryChart  # also imported from here by the extra/ scripts
+from SymmetryChart import IdentityChart, MCMCModelChart, SymmetryChart  # also imported from here by the extra/ scripts
 
 MCMCPlots.SHOW_FIGS = True  # plt.show() after each figure is saved
 
@@ -372,85 +372,6 @@ class _DerivativeTensor:
     def __call__(self, *args):
         g = self.gravity
         return g._eval(np.asarray(args[:12], dtype=float), args[12], g.max_order)[self.k]
-
-
-# ============================================================
-# MCMC model in chart coordinates (chart: SymmetryChart.py)
-# ============================================================
-
-
-class MCMCModelChart(MCMCModel):
-    """
-    MCMCModel whose sampled parameters are chart coordinates theta.
-
-    param_priors are independent priors on the deviation dx = chart.to_deviation(theta)
-    (about x0_ref1, as in the other scripts): Gaussians (scipy norm), or boxes (scipy uniform,
-    SH_PRIOR = "uniform"); the log-prior in theta adds the chart Jacobian. The log-densities are
-    evaluated with numpy (same value as the sum of the logpdf).
-    theta is restricted to |delta| < pi: x(theta) is 2 pi periodic in delta, and without the
-    cut the MAP search can land on a copy of the posterior one period away.
-    """
-
-    def __init__(self, residuals_func, initial_params, param_priors, observed_data, chart):
-        super().__init__(residuals_func, initial_params, param_priors, observed_data)
-        self.chart = chart
-        self._prior_mean = np.array([p.mean() for p in param_priors], dtype=float)
-        self._prior_std = np.array([p.std() for p in param_priors], dtype=float)
-        self._unif = np.array([p.dist.name == "uniform" for p in param_priors], dtype=bool)
-        if self._unif.any():  # boxes [lo, hi] on these, Gaussians on the others
-            support = np.array([p.support() for p in param_priors], dtype=float)
-            self._lo, self._hi = support[self._unif, 0], support[self._unif, 1]
-            g = ~self._unif
-            self._prior_norm = -np.sum(np.log(self._prior_std[g] * np.sqrt(2.0 * np.pi))) - np.sum(
-                np.log(self._hi - self._lo)
-            )
-        else:
-            self._prior_norm = -np.sum(np.log(self._prior_std * np.sqrt(2.0 * np.pi)))
-
-    def log_prior(self, theta):
-        theta = np.asarray(theta, dtype=float)
-        if abs(float(self.chart.angle(theta))) >= np.pi:  # one period of g_delta (one-to-one)
-            return -np.inf
-        lj = float(self.chart.log_jacobian(theta))
-        if not np.isfinite(lj):
-            return -np.inf
-        if self._unif.any():
-            dx = self.chart.to_deviation(theta)
-            du = dx[self._unif]
-            if np.any(du < self._lo) or np.any(du > self._hi):
-                return -np.inf
-            g = ~self._unif
-            z = (dx[g] - self._prior_mean[g]) / self._prior_std[g]
-        else:
-            z = (self.chart.to_deviation(theta) - self._prior_mean) / self._prior_std
-        return self._prior_norm - 0.5 * float(z @ z) + lj
-
-    def optimize_initial_guess(self, *args, **kwargs):
-        """
-        MCMCModel.optimize_initial_guess without the prior bounds by default, and with a finite
-        floor LP_FLOOR on the log-probability while it runs (emcee still sees -inf).
-
-        Outside the support (|delta| >= pi, outside a uniform box) the log-probability is -inf:
-        Powell's Brent line search turns it into NaN parabolic steps, and its bounded line
-        search (used with bounds) never compares with the current point, so on a box prior,
-        whose whitened image spans thousands of posterior sigmas, it returns a point on the
-        -inf plateau. Unbounded Brent on the floored objective brackets from the current point.
-        """
-        kwargs.setdefault("use_bounds_from_priors", False)
-        self._lp_floor = self.LP_FLOOR
-        try:
-            return super().optimize_initial_guess(*args, **kwargs)
-        finally:
-            self._lp_floor = None
-
-    LP_FLOOR = -1e30
-    _lp_floor = None
-
-    def log_prob_whitened(self, theta_white):
-        lp = super().log_prob_whitened(theta_white)
-        if self._lp_floor is not None and not lp > self._lp_floor:  # also NaN
-            return self._lp_floor
-        return lp
 
 
 # ============================================================

@@ -5,6 +5,9 @@ field that is right on average, but assumed ten times more precise than it is. T
 sigma of the SH coefficients is a hyperparameter learned from the data: the sampler answers
 "your prior covariance is too small", while the SRIF with the fixed prior (the conventional
 answer, the batch of all reports and figures) misses the truth by many of its sigmas.
+The hierarchical layer is the library module Hierarchical.py (HierarchicalPrior, variance
+component estimation through BatchLSQ.gn_with_vce, HierCoordinates, MCMCModelHier); this script
+is its test case.
 Results in results/case3_bennu_popper_hierSH_<stamp>/ (--quick: a short test run, folder
 suffix _quick; --valley: the chart-free run below, folder suffix _valley).
 
@@ -22,8 +25,8 @@ Case 2a (same data). Only the degree-2 prior differs:
   = 3e-5 (covariance 100 times too small). The realized RMS deviation of the draw is 8.1
   sigma_fix. The seed has one requirement: the fixed-prior SRIF passes the chi2 test at 5 %, so
   the conventional fit gives no warning (seed 33: chi2_red 1.21, p 0.09). The hierarchical
-  posterior plays no part in the choice and is reported as it comes out: up to 2.6 sigma off
-  (vR; S22 2.3), more than in 88 % of the case3_coverage.py realizations, which give the rates
+  posterior plays no part in the choice and is reported as it comes out: up to 2.5 sigma off
+  (vR; S22 2.2), more than in 88 % of the case3_coverage.py realizations, which give the rates
   over many draws instead of one.
   History: seed 33 was picked with the loose Case 2 priors of the runs before 2026-11-30
   (results in extra/), when the rule also asked for every hierarchical marginal within 2 sigma
@@ -46,17 +49,19 @@ The hierarchical model
   scaled by (sigma_SH / sigma_fix)^2); GROUP_OF also takes several groups.
 - hyperprior s ~ N(ln sigma_fix, HYPER_SCALE^2), HYPER_SCALE = 1.5 (a factor 4.5 at 1 sigma):
   centred on the fixed scale, wide enough that the data, not the hyperprior, set sigma_SH.
-- Parametrization per coefficient (CENTRED): a coefficient the data pin better than its prior
-  (C21, S21, C22) is sampled centred, q = C - C_lin; one whose prior is tighter than the data
-  (C20, S22: posterior sd ~0.9 sigma_SH) is sampled non-centred, w = (C - C_ap) / sigma_SH
-  ~ N(0, 1), which removes Neal's funnel between C and sigma_SH in the prior-dominated regime
-  (Papaspiliopoulos et al. 2007).
+- Parametrization per coefficient (CENTRED = "auto", chosen from the VCE SRIF of Stage 2,
+  VCEResult.centring): a coefficient the data pin better than its prior (posterior sd below
+  sigma* / sqrt 2: C21, S21, C22, at 0.30, 0.28, 0.60) is sampled centred, q = C - C_lin; one
+  whose prior dominates (C20, S22, at 0.88, 0.81) is sampled non-centred, w = (C - C_ap) /
+  sigma_SH ~ N(0, 1), which removes Neal's funnel between C and sigma_SH in the
+  prior-dominated regime (Papaspiliopoulos et al. 2007). --valley has no VCE and uses the same
+  mask (CENTRED_VALLEY).
 - r0, v0 (and GM) in the symmetry chart of Case 2 (SymmetryChart): the STM surrogate on the
   slice through x_lin, rotated back by delta. The SH coordinates are absolute (body frame); the
   chart's slice SH deviation is R(-delta) C - C_lin (HierCoordinates.theta).
 - --valley: the plain two-stage pipeline, Stage 1 (the fixed-prior SRIF) then the MCMC, with no
-  knowledge of the symmetry (as USE_VALLEY_MAP of Case 2) and no SRIF evidence search, no
-  expansion point and no surrogate (steps 4-5 below are skipped). No chart (IdentityChart: the
+  knowledge of the symmetry (as USE_VALLEY_MAP of Case 2) and no variance component estimation,
+  no expansion point and no surrogate (steps 4-5 below are skipped). No chart (IdentityChart: the
   state part of u is dx about the SRIF); the likelihood is exact (the walkers of a half-ensemble
   propagated in one stacked solve_ivp, MCMCModel.run with vectorize=True), and the walkers move
   in the coordinates of a data-driven valley map (MCMCModel.setup_valley_map along the largest
@@ -75,23 +80,32 @@ Pipeline
      coefficients), on growing arcs from the a priori, Gauss-Newton with step halving on the
      exact MAP cost (as Case 2; Case 1 halves too, on its full arc) -> x_fix, cov_fix; data chi2
      and (truth - x_fix) / sigma.
-  4) (not in --valley) Stage 2, from SRIFs only: the SRIF of the hierarchical prior at scale s
-     (as Stage 1, prior sd exp(s) on the five coefficients) gives x_hat(s), P(s) and the Laplace
-     evidence of s, f(s) = J / 2 - log|P| / 2 + sum_j s + hyperprior (J = exact MAP cost of that
-     SRIF). s* = the mode of the evidence (Brent, each SRIF warm started from the nearest one;
-     ~16 SRIFs), Sigma_s = 1 / f''(s*) and M = dx_hat / ds by central differences (STAGE2_DS).
+  4) (not in --valley) Stage 2, from SRIFs only: the prior scale s* by variance component
+     estimation (Koch & Kusche 2002; Hierarchical.py through BatchLSQ.gn_with_vce). The fixed-prior SRIF is iteration 0; each next SRIF (as
+     Stage 1, prior sd exp(s) on the five coefficients, warm started from the last one) has
+     sigma^2 = |C_hat - C_ap|^2 / (r + (s - loc) / scale^2), r = 5 - tr(P_CC) / sigma^2 the
+     redundancy (number of coefficients the data determine) and the second term the
+     hyperprior, until ln sigma changes by < STAGE2_VCE_TOL (6 SRIFs, 9 s). The fixed point is
+     a stationary point of the linear-Gaussian evidence of s. Sigma_s and M = dx_hat / ds in
+     closed form from the last SRIF (M = 2 P[:, C] (C_hat - C_ap) / sigma^2, Sigma_s = the
+     inverse Hessian of the linear-Gaussian evidence), and so is the centring of each
+     coefficient (see Parametrization).
   5) (not in --valley) Expansion point x_lin = x_hat(s*), the exact MAP of x0 given s*, with
      covariance cov_lin = P(s*); an expansion point, not an estimate (not reported, not shown).
      STMs about x_lin (STT_ORDER = 1; 2: second-order STTs, folder + _stt2). Walker start
      d = [0, s*] with the joint covariance [[cov_lin + M Sigma_s M^T, M Sigma_s], [., Sigma_s]].
-     Until 2026-12-02 s*, Sigma_s and M came from a linear-Gaussian model of the fixed-prior
-     SRIF (LinearGaussianHyper, now in case3_coverage.py) and x_lin from a Gauss-Newton run from
-     its conditional mean; the SRIF evidence gives the same posterior (run 261201080301 in
-     extra/results).
+     History: until 2026-12-01 s*, Sigma_s and M came from a linear-Gaussian model of the
+     fixed-prior SRIF (now Hierarchical.LinearGaussianHyper) and x_lin from a
+     Gauss-Newton run from its conditional mean (run 261201080301 in extra/results); on
+     2026-12-02 s* was the mode of the SRIF Laplace evidence f(s) = J / 2 - log|P| / 2 + sum s
+     + hyperprior, found by Brent's method (16 SRIFs, 95 s), with Sigma_s and M by central
+     differences (extra/case3_bennu_popper_hierSH_evidence.py, run 261202081451 in
+     extra/results). All three give the same posterior (VCE s* 0.06 sd(s) from the evidence
+     mode, x_lin within 0.023 sd).
   6) MCMC in u = [chart state (7), SH coordinates (5), s] (HierCoordinates), whitened by the
      predicted covariance (--valley: by the SRIF covariance and the hyperprior sd, valley map);
      chain saved to chain.npz (LOAD_CHAIN replots a saved run). Stranded walkers left out.
-  7) Reports: hyperposterior vs the SRIF evidence mode s* (not in --valley) vs true and
+  7) Reports: hyperposterior vs the VCE scale s* (not in --valley) vs true and
      realized scale; C20 /
      J22 / lambda22 of truth, a priori, fixed-prior SRIF and hierarchical posterior; exact
      importance check of the surrogate; summary moments.
@@ -105,7 +119,6 @@ Units: km, km/s, s.
 """
 
 import argparse
-import math
 import sys
 import time
 from datetime import datetime
@@ -113,7 +126,6 @@ from pathlib import Path
 
 import numpy as np
 import spiceypy as spice
-from scipy.optimize import minimize, minimize_scalar
 from scipy.integrate import solve_ivp
 from scipy.stats import norm
 
@@ -122,7 +134,6 @@ from BatchLSQ import BatchLSQ
 from case2_bennu_popper import curvature_metric, load_orex_kernels, spice_states
 from extra.scenario_ISL_SH2 import (
     Degree2Gravity,
-    MCMCModelChart,
     _Rx_act,
     _Rz_act,
     _Tee,
@@ -135,6 +146,7 @@ from extra.scenario_ISL_SH2 import (
     range_rangerate_and_partials,
 )
 from get_CS_unnormalized import bennu_10_10, bennu_spin_spice
+from Hierarchical import HierarchicalPrior, HierCoordinates, MCMCModelHier
 from STTPropagationND import STTPropagatorND
 from SymmetryChart import IdentityChart, SymmetryChart
 
@@ -142,181 +154,6 @@ MCMCPlots.SHOW_FIGS = False  # long unattended runs: save the PDFs only (case2 i
 
 SH_NAMES = ["C20", "C21", "S21", "C22", "S22"]
 GROUP_NAMES = ["degree 2"]
-
-
-# ============================================================
-# Hierarchical coordinates, log-prior and model
-# ============================================================
-
-
-class HierCoordinates:
-    """
-    Sampled coordinates u of the hierarchical model, their chart image and the display.
-
-    The state x = [r0, v0, GM, C (n_sh)] has n_x = x_ref.size entries: 12 for the degree-2
-    field of this script (C20..S22), any degree and order with a chart built on that layout
-    (e.g. SymmetryChart(x_ref, pole, sh_pairs=sh_layout(3)[1]) for 3x3, n_x = 19).
-
-    u = [theta_state (7), c (n_sh), s (G)]:
-      - theta_state: SymmetryChart coordinates of r0, v0, GM (theta[0:7] of the chart; the
-        angle delta about the pole is in the position part);
-      - c_j, the coordinate of the SH coefficient C_j (absolute, body frame): centred,
-        q_j = C_j - x_ref[7 + j]; non-centred, w_j = (C_j - C_ap,j) / sigma_g(j);
-      - s_g = ln sigma_g of the groups.
-    The display d = [dx (n_x), s (G)] holds the deviations about x_ref (dx = chart image, with
-    dx[7:] = C - x_ref[7:]) and s. log|d d / d u| = chart log-Jacobian + sum of s_g(j) over
-    the non-centred coefficients. All maps take arrays with any leading axes (..., n_x + G).
-
-    Parameters
-    ----------
-    chart : SymmetryChart
-        Chart about x_ref (theta -> dx); its sh_pairs must be the layout of the SH block.
-    x_ref : array_like, shape (n_x,)
-        Reference state (x_lin, the expansion point of the STMs; --valley: the fixed-prior SRIF).
-    c_ap : array_like, shape (n_sh,)
-        A-priori SH coefficients (prior mean of C).
-    group_of : array_like of int, shape (n_sh,)
-        Group (index into s) of each SH coefficient.
-    centred : array_like of bool, shape (n_sh,)
-        Centred (True) or non-centred (False) coordinate of each SH coefficient.
-    state_mean, state_std : array_like, shape (7,)
-        Gaussian priors of dx[0:7] (r0, v0, GM about x_ref).
-    hyper_loc, hyper_scale : array_like, shape (n_groups,)
-        Gaussian hyperpriors of s.
-    """
-
-    def __init__(self, chart, x_ref, c_ap, group_of, centred, state_mean, state_std, hyper_loc, hyper_scale):
-        self.chart = chart
-        self.x_ref = np.asarray(x_ref, dtype=float).copy()
-        self.n_x = self.x_ref.size  # r0, v0, GM + SH block
-        self.n_sh = self.n_x - 7
-        self.c_ref = self.x_ref[7:].copy()
-        self.c_ap = np.asarray(c_ap, dtype=float).copy()
-        self.group_of = np.asarray(group_of, dtype=int).copy()
-        self.centred = np.asarray(centred, dtype=bool).copy()
-        for name, a in (("c_ap", self.c_ap), ("group_of", self.group_of), ("centred", self.centred)):
-            if a.shape != (self.n_sh,):
-                raise ValueError(f"{name} has shape {a.shape}; x_ref has {self.n_sh} SH coefficients")
-        if np.asarray(chart.x_ref).size != self.n_x:
-            raise ValueError(f"chart has {np.asarray(chart.x_ref).size} parameters, x_ref {self.n_x}")
-        self.state_mean = np.asarray(state_mean, dtype=float).copy()
-        self.state_std = np.asarray(state_std, dtype=float).copy()
-        self.hyper_loc = np.asarray(hyper_loc, dtype=float).copy()
-        self.hyper_scale = np.asarray(hyper_scale, dtype=float).copy()
-        self.n_groups = self.hyper_loc.size
-        self.ndim = self.n_x + self.n_groups
-        self._half_ln2pi = 0.5 * math.log(2.0 * math.pi)
-        self._state_norm = -float(np.sum(np.log(self.state_std))) - 7 * self._half_ln2pi
-        self._hyper_norm = -float(np.sum(np.log(self.hyper_scale))) - self.n_groups * self._half_ln2pi
-
-    def sh_absolute(self, u):
-        """Absolute SH coefficients C (..., n_sh) of u."""
-        u = np.asarray(u, dtype=float)
-        sig = np.exp(u[..., self.n_x + self.group_of])
-        c = u[..., 7 : self.n_x]
-        return np.where(self.centred, self.c_ref + c, self.c_ap + sig * c)
-
-    def theta(self, u):
-        """
-        Chart coordinates theta (..., n_x) of u.
-
-        The state part is u[0:7]; the SH part is the slice deviation R(-delta) C - C_ref
-        (each (C_nm, S_nm) rotated by -m delta, the zonals unchanged; degree 2: (C21, S21) by
-        -delta, (C22, S22) by -2 delta), so that the chart maps theta back to the absolute C of u.
-        """
-        u = np.asarray(u, dtype=float)
-        th = np.zeros(u.shape[:-1] + (self.n_x,))
-        th[..., 0:7] = u[..., 0:7]
-        X = np.zeros_like(th)
-        X[..., 7:] = self.sh_absolute(u)
-        th[..., 7:] = self.chart.rotate(X, -self.chart.angle(th))[..., 7:] - self.c_ref
-        return th
-
-    def to_display(self, u):
-        """d = [dx (n_x), s] of u (dx[7:] = C - C_ref exactly)."""
-        u = np.asarray(u, dtype=float)
-        dx = self.chart.to_deviation(self.theta(u))
-        dx[..., 7:] = self.sh_absolute(u) - self.c_ref
-        return np.concatenate([dx, u[..., self.n_x :]], axis=-1)
-
-    def from_display(self, d):
-        """Inverse of to_display."""
-        d = np.asarray(d, dtype=float)
-        dx, s = d[..., : self.n_x], d[..., self.n_x :]
-        u = np.empty(d.shape)
-        u[..., 0:7] = self.chart.from_deviation(dx)[..., 0:7]
-        C = self.c_ref + dx[..., 7:]
-        sig = np.exp(s[..., self.group_of])
-        u[..., 7 : self.n_x] = np.where(self.centred, C - self.c_ref, (C - self.c_ap) / sig)
-        u[..., self.n_x :] = s
-        return u
-
-    def log_jacobian_display(self, u):
-        """log|d d / d u|: chart log-Jacobian + sum of s_g(j) over the non-centred coefficients."""
-        u = np.asarray(u, dtype=float)
-        lj = self.chart.log_jacobian(self.theta(u))
-        return lj + np.sum(np.where(self.centred, 0.0, u[..., self.n_x + self.group_of]), axis=-1)
-
-    def log_prior(self, u):
-        """
-        Log-prior density of u (one point): -inf outside one period of the chart angle.
-
-        log N(dx[0:7]; state prior) + chart log-Jacobian + per coefficient: centred
-        log N(C; C_ap, sigma_g^2) (= -s_g - ln(2 pi)/2 - z^2/2), non-centred log N(w; 0, 1)
-        (the Jacobian sigma_g of C(w) cancels the 1/sigma_g of N(C; C_ap, sigma_g^2)), plus
-        the hyperpriors of s.
-        """
-        u = np.asarray(u, dtype=float)
-        th = self.theta(u)
-        if abs(float(self.chart.angle(th))) >= np.pi:
-            return -np.inf
-        lj = float(self.chart.log_jacobian(th))
-        if not np.isfinite(lj):
-            return -np.inf
-        dx = self.chart.to_deviation(th)
-        z = (dx[0:7] - self.state_mean) / self.state_std
-        s = u[self.n_x :]
-        sg = s[self.group_of]
-        zc = np.where(self.centred, (self.sh_absolute(u) - self.c_ap) / np.exp(sg), u[7 : self.n_x])
-        zh = (s - self.hyper_loc) / self.hyper_scale
-        lp = (
-            self._state_norm
-            - 0.5 * float(z @ z)
-            + lj
-            - self.n_sh * self._half_ln2pi
-            - 0.5 * float(zc @ zc)
-            - float(np.sum(sg[self.centred]))
-            + self._hyper_norm
-            - 0.5 * float(zh @ zh)
-        )
-        return lp if np.isfinite(lp) else -np.inf
-
-
-class MCMCModelHier(MCMCModelChart):
-    """
-    MCMCModelChart whose sampled parameters are the hierarchical coordinates u (HierCoordinates).
-
-    param_priors are only approximate Gaussians in u (MCMCModel uses them for the whitening
-    mean, the least-squares stage of find_map and the walker spread without whitening); the
-    log-prior is HierCoordinates.log_prior.
-
-    Parameters
-    ----------
-    residuals_func : callable
-        Normalized residuals of u.
-    initial_params : array_like, shape (n_x + G,)
-    param_priors : sequence of scipy.stats.norm, length n_x + G
-    observed_data : array_like
-    chart : SymmetryChart
-    hier : HierCoordinates
-    """
-
-    def __init__(self, residuals_func, initial_params, param_priors, observed_data, chart, hier):
-        self.hier = hier  # before the parent constructor, in case it evaluates the log-prior
-        super().__init__(residuals_func, initial_params, param_priors, observed_data, chart)
-
-    def log_prior(self, theta):
-        return self.hier.log_prior(theta)
 
 
 # ============================================================
@@ -392,8 +229,10 @@ if __name__ == "__main__":
     # Hierarchical SH prior
     GROUP_OF = np.zeros(5, dtype=int)  # one prior scale for C20, C21, S21, C22, S22
     HYPER_SCALE = 1.5  # sd of ln sigma_SH
-    CENTRED = np.array([False, True, True, True, False])  # per coefficient (see the docstring)
-    STAGE2_DS = 0.1  # Stage 2: step in s of the central differences for Sigma_s and M
+    CENTRED = "auto"  # per coefficient: "auto" = from the VCE SRIF (VCEResult.centring), or a mask
+    CENTRED_VALLEY = np.array([False, True, True, True, False])  # --valley (no VCE): the mask "auto" gives
+    STAGE2_VCE_ITERS = 30  # Stage 2 (variance component estimation): at most this many SRIFs
+    STAGE2_VCE_TOL = 1e-3  # stop when no ln sigma changes by more than this
 
     ivp = dict(method="DOP853", rtol=1e-11, atol=1e-14)
     STAGE1_ARCS_H = [2.0, 4.0, 8.0, 16.0, ARC_HOURS]
@@ -618,8 +457,8 @@ if __name__ == "__main__":
             f"{realized_g[g]:.3e} = {realized_g[g] / sigma0_g[g]:.2f} sigma_fix "
             f"(ln ratio {np.log(realized_g[g] / sigma0_g[g]) / HYPER_SCALE:.2f} hyperprior sd)"
         )
-    print(f"[Prior] hyperprior ln sigma ~ N(ln sigma_fix, {HYPER_SCALE}^2); centred coefficients: "
-          f"{[SH_NAMES[j] for j in np.flatnonzero(CENTRED)]}")
+    print(f"[Prior] hyperprior ln sigma ~ N(ln sigma_fix, {HYPER_SCALE}^2)")
+    hp = HierarchicalPrior(np.arange(7, 12), cs_ap, GROUP_OF, hyper_loc, hyper_scale)  # Hierarchical.py
 
     def exact_map_cost_many(X, k=N):
         """Exact MAP cost (chi2 + fixed prior chi2) of absolute states X (n, 12), first k epochs."""
@@ -681,7 +520,7 @@ if __name__ == "__main__":
     nd = 12 + n_groups
     if USE_VALLEY_MAP:
         # --------------------------
-        # --valley: Stage 2 starts at the fixed-prior SRIF. No SRIF evidence search, no
+        # --valley: Stage 2 starts at the fixed-prior SRIF. No variance component estimation, no
         # expansion point, no surrogate: the deviations are about x_c = x_fix, the walker start
         # is d = [0, ln sigma_fix] with covariance diag(cov_fix, hyperprior variances) (the
         # whitening), and the least-squares fits of the valley profile on the exact posterior
@@ -694,102 +533,42 @@ if __name__ == "__main__":
         cov_d[12:, 12:] = np.diag(hyper_scale**2)
         chart = IdentityChart(x_c)
         dt_stage2 = 0.0
+        CENTRED = CENTRED_VALLEY if isinstance(CENTRED, str) else CENTRED
     else:
         # --------------------------
-        # Stage 2: the expansion point, from SRIFs only. The SRIF of the hierarchical prior at
-        # scale s (prior sd exp(s) on the SH coefficients, as Stage 1) gives x_hat(s), its
-        # covariance P(s) and the Laplace evidence of s:
-        #   f(s) = -log p(s | y) + const = J(s) / 2 - log|P(s)| / 2 + sum_j s_g(j) + (s - loc)^2 / (2 scale^2)
-        # (J = exact MAP cost of the SRIF at x_hat(s): data chi2 + prior chi2; sum_j s_g(j) = log of
-        # the SH prior sds). s* = argmin f (Brent; Nelder-Mead for several groups), each SRIF warm
-        # started from the converged SRIF nearest in s (the first from the fixed-prior SRIF).
-        # Expansion point x_lin = x_hat(s*), cov_lin = P(s*) (an expansion point, not an estimate:
-        # not reported, not shown); Sigma_s = (f''(s*))^-1 and M = dx_hat / ds by central
-        # differences of step STAGE2_DS (two more SRIFs per group) give the walker start
-        # covariance (Laplace joint posterior).
+        # Stage 2: the expansion point, from SRIFs only, by variance component estimation
+        # (Hierarchical.py; BatchLSQ.gn_with_vce): the fixed-prior SRIF is iteration 0, each next
+        # SRIF (as Stage 1, prior sd exp(s_g) on the SH coefficients of group g, warm started from
+        # the last one) has s re-estimated from the last SRIF,
+        #   sigma_g^2 <- |d_g|^2 / (r_g + (s_g - loc_g) / scale_g^2),  r_g = n_g - tr(P_gg) / sigma_g^2,
+        # until no s_g changes by more than STAGE2_VCE_TOL. Expansion point x_lin = x_hat(s*), the
+        # exact MAP of x0 given s*, cov_lin = P(s*) (an expansion point, not an estimate: not
+        # reported, not shown). From the same SRIF, in closed form: the walker start covariance
+        # (M = dx_hat / ds, Sigma_s; VCEResult.start_covariance) and the centring of each
+        # coefficient (VCEResult.centring, CENTRED = "auto").
         # --------------------------
-        print("\n[Stage 2] SRIFs of the hierarchical prior at scale s, s* = mode of the SRIF (Laplace) evidence...")
+        print("\n[Stage 2] SRIFs with the SH prior scale from variance component estimation...")
         t_lin = time.perf_counter()
-        srif_cache = {}  # tuple(s) -> (x_hat, P, f, data chi2)
-
-        def srif_at(s):
-            """SRIF of the hierarchical prior at s (n_groups,): x_hat, P, f(s), data chi2 (cached)."""
-            s = np.atleast_1d(np.asarray(s, dtype=float))
-            key = tuple(np.round(s, 12))
-            if key not in srif_cache:
-                if srif_cache:
-                    near = min(srif_cache, key=lambda k: np.max(np.abs(np.array(k) - s)))
-                    x_start = srif_cache[near][0]
-                else:
-                    x_start = x_fix
-                sig_s = np.concatenate([sig_state, np.exp(s[GROUP_OF])])
-                x_hat, _, P = make_batch(N).gn_with_stm(
-                    x0_ref=x_start,
-                    priors=[norm(loc=m, scale=w) for m, w in zip(x0_ref - x_start, sig_s)],
-                    max_iter=STAGE1_ITERS,
-                    tol=STAGE1_TOL,
-                    rtol=ivp["rtol"],
-                    atol=ivp["atol"],
-                    method=ivp["method"],
-                    verbose=False,
-                    solver=BATCH_SOLVER,
-                )
-                c_data = float(data_chi2_exact(x_hat)[0])
-                J_map = c_data + float(np.sum(((x_hat - x0_ref) / sig_s) ** 2))
-                logdet_P = np.linalg.slogdet(P)[1]
-                f = (
-                    0.5 * J_map
-                    - 0.5 * logdet_P
-                    + float(np.sum(s[GROUP_OF]))
-                    + 0.5 * float(np.sum(((s - hyper_loc) / hyper_scale) ** 2))
-                )
-                srif_cache[key] = (x_hat, P, f, c_data)
-                print(
-                    f"[Stage 2] SRIF {len(srif_cache):2d}: sigma / sigma_fix "
-                    f"{np.array2string(np.exp(s - hyper_loc), precision=4)}, f {f:.6f}, data chi2 {c_data:.2f}"
-                )
-            return srif_cache[key]
-
-        if n_groups == 1:
-            s_star = np.array(
-                [
-                    minimize_scalar(
-                        lambda v: srif_at([v])[2],
-                        bracket=(hyper_loc[0], hyper_loc[0] + hyper_scale[0]),
-                        method="brent",
-                        options=dict(xtol=1e-4),  # relative: ~1e-3 in s; f is noisy at ~1e-5 (SRIF tolerance)
-                    ).x
-                ]
-            )
-        else:
-            s_star = minimize(
-                lambda v: srif_at(v)[2],
-                hyper_loc,
-                method="Nelder-Mead",
-                options=dict(
-                    xatol=1e-3, fatol=1e-5, initial_simplex=hyper_loc + np.vstack([np.zeros(n_groups), np.diag(hyper_scale)])
-                ),
-            ).x
-        x_lin, cov_lin, f_star, chi2_lin = srif_at(s_star)
-        # Sigma_s and M by central differences (the SRIFs at s* +- STAGE2_DS e_i (+- e_j))
-        E_s = STAGE2_DS * np.eye(n_groups)
-        H_s = np.empty((n_groups, n_groups))
-        M_s = np.empty((12, n_groups))
-        for i in range(n_groups):
-            xp, _, fp, _ = srif_at(s_star + E_s[i])
-            xm, _, fm, _ = srif_at(s_star - E_s[i])
-            H_s[i, i] = (fp - 2.0 * f_star + fm) / STAGE2_DS**2
-            M_s[:, i] = (xp - xm) / (2.0 * STAGE2_DS)
-            for j in range(i):
-                H_s[i, j] = H_s[j, i] = (
-                    srif_at(s_star + E_s[i] + E_s[j])[2]
-                    - srif_at(s_star + E_s[i] - E_s[j])[2]
-                    - srif_at(s_star - E_s[i] + E_s[j])[2]
-                    + srif_at(s_star - E_s[i] - E_s[j])[2]
-                ) / (4.0 * STAGE2_DS**2)
-        Sigma_s = np.linalg.inv(H_s)
+        vce = make_batch(N).gn_with_vce(
+            hp,
+            x0_ref,
+            sig_fix,
+            x_start=x_fix,
+            P_start=cov_fix,
+            vce_tol=STAGE2_VCE_TOL,
+            vce_max_iter=STAGE2_VCE_ITERS,
+            max_iter=STAGE1_ITERS,
+            tol=STAGE1_TOL,
+            rtol=ivp["rtol"],
+            atol=ivp["atol"],
+            method=ivp["method"],
+            verbose=False,
+            solver=BATCH_SOLVER,
+        )
+        s_star, x_lin, cov_lin, M_s, Sigma_s = vce.s, vce.x, vce.P, vce.M, vce.Sigma_s
+        chi2_lin = float(data_chi2_exact(x_lin)[0])
         dt_lin = time.perf_counter() - t_lin
-        print(f"[Timing] Stage 2 SRIFs ({len(srif_cache)}): {dt_lin:.1f} s")
+        print(f"[Timing] Stage 2 SRIFs ({vce.n_srif}, VCE): {dt_lin:.1f} s")
         for g, nm in enumerate(GROUP_NAMES):
             print(
                 f"[Stage 2] {nm}: s* = ln sigma {s_star[g]:.4f}, sigma / sigma_fix {np.exp(s_star[g] - hyper_loc[g]):.3f}, "
@@ -799,11 +578,15 @@ if __name__ == "__main__":
         print("[Stage 2] (x_lin - fixed-prior SRIF) / its sigma:", np.round((x_lin - x_fix) / sd_fix, 1))
 
         # Walker start: d* = [0 (x_lin), s*], cov_d = [[cov_lin + M Sigma_s M^T, M Sigma_s], [., Sigma_s]]
-        cov_d = np.zeros((nd, nd))
-        cov_d[:12, :12] = cov_lin + M_s @ Sigma_s @ M_s.T
-        cov_d[:12, 12:] = M_s @ Sigma_s
-        cov_d[12:, :12] = cov_d[:12, 12:].T
-        cov_d[12:, 12:] = Sigma_s
+        cov_d = vce.start_covariance()
+        if isinstance(CENTRED, str):  # "auto"
+            post_sd = np.sqrt(np.diag(cov_lin)[7:]) / hp.sd(s_star)
+            CENTRED = vce.centring()
+            print(
+                "[Stage 2] posterior sd / sigma* "
+                + ", ".join(f"{SH_NAMES[j]} {post_sd[j]:.2f}" for j in range(5))
+                + f" -> centred (< 1/sqrt 2): {[SH_NAMES[j] for j in np.flatnonzero(CENTRED)]}"
+            )
 
     if not USE_VALLEY_MAP:
         # --------------------------
@@ -828,17 +611,7 @@ if __name__ == "__main__":
         # Walker start: d* = [0 (x_lin), s*] with covariance cov_d (above)
         x_c, s_c = x_lin, s_star
 
-    hier = HierCoordinates(
-        chart,
-        x_c,
-        cs_ap,
-        GROUP_OF,
-        CENTRED,
-        state_mean=(x0_ref - x_c)[:7],
-        state_std=sig_state,
-        hyper_loc=hyper_loc,
-        hyper_scale=hyper_scale,
-    )
+    hier = HierCoordinates.from_prior(chart, x_c, hp, CENTRED, state_mean=(x0_ref - x_c)[:7], state_std=sig_state)
 
     _exact_failed = {}  # failed exact solves (--valley): count, residual width
 
@@ -894,13 +667,7 @@ if __name__ == "__main__":
     if not USE_VALLEY_MAP:
         chi2_ref = float(np.sum(residuals_normalized(np.zeros(12)) ** 2))
         print(f"\n[Stage 2] At x_lin: chi2_red = {chi2_ref / dof:.3f} (surrogate; exact {chi2_lin / dof:.3f})")
-    param_priors = [norm(loc=m, scale=w) for m, w in zip((x0_ref - x_c)[:7], sig_state)]
-    for j in range(5):
-        if CENTRED[j]:
-            param_priors.append(norm(loc=cs_ap[j] - x_c[7 + j], scale=np.exp(s_c[GROUP_OF[j]])))
-        else:
-            param_priors.append(norm(loc=0.0, scale=1.0))
-    param_priors += [norm(loc=m, scale=w) for m, w in zip(hyper_loc, hyper_scale)]
+    param_priors = hier.param_priors(s_c)  # approximate Gaussians in u (whitening, walker spread)
 
     print(
         "\n[MCMC] Running in the hierarchical coordinates (start: "
@@ -925,21 +692,15 @@ if __name__ == "__main__":
     if USE_VALLEY_MAP:
         # Exact likelihood, vectorized over the walkers; valley map along the largest-variance
         # position direction of the start covariance (no symmetry used), profiled on the exact
-        # hierarchical posterior: -log p(u) = |r|^2 / 2 + const with r = [data, state prior,
-        # zc, (s - loc) / scale + n_c scale] (n_c centred coefficients per group: the term n_c s
-        # of the centred priors completes the square of the hyperprior)
+        # hierarchical posterior: -log p(u) = |r|^2 / 2 + const with r = [data, prior residuals
+        # (HierCoordinates.prior_residuals)]
         model.residuals_batch = residuals_hier_many
-        n_c = np.array([np.sum(CENTRED & (GROUP_OF == g)) for g in range(n_groups)], dtype=float)
 
         def valley_residuals_many(Z):
             """Residuals of whitened u (n, 13) with -log p = |r|^2 / 2 + const."""
             U = np.atleast_2d(Z) @ model.whiten_L.T + model.whiten_mean
             D = hier.to_display(U)
-            sg = U[:, 12 + GROUP_OF]
-            zs = (D[:, :7] - hier.state_mean) / hier.state_std
-            zc = np.where(CENTRED, (hier.sh_absolute(U) - cs_ap) / np.exp(sg), U[:, 7:12])
-            zh = (U[:, 12:] - hyper_loc) / hyper_scale + n_c * hyper_scale
-            return np.hstack([residuals_exact_many(D[:, :12]), zs, zc, zh])
+            return np.hstack([residuals_exact_many(D[:, :12]), hier.prior_residuals(U, D)])
 
         _, evec_v = np.linalg.eigh(cov_u[:3, :3])
         g_valley = np.zeros(nd)
@@ -986,7 +747,7 @@ if __name__ == "__main__":
             **(
                 dict(use_valley_map=np.array(True), likelihood=np.array("exact"))  # deviations about x_fix
                 if USE_VALLEY_MAP
-                else dict(stage2=np.array("srif_evidence"), s_star=s_star, Sigma_s=Sigma_s, M_s=M_s, x_lin=x_lin, cov_lin=cov_lin)
+                else dict(stage2=np.array("vce"), s_star=s_star, Sigma_s=Sigma_s, M_s=M_s, x_lin=x_lin, cov_lin=cov_lin)
             ),
             x_fix=x_fix,
             cov_fix=cov_fix,
@@ -1042,13 +803,13 @@ if __name__ == "__main__":
         return None if d_map is None else f(d_map)
 
     # --------------------------
-    # Hyperposterior: MCMC vs SRIF evidence mode (not in --valley) vs true and realized scale
+    # Hyperposterior: MCMC vs the VCE scale s* (not in --valley) vs true and realized scale
     # --------------------------
     print("\n[Hyper] sigma / sigma_fix (sigma_fix = fixed prior sd), 16 / 50 / 84 %:")
     print("   group      MCMC                      true     realized  P(sigma > sigma_fix)  median shift [hyperprior sd]")
     for g, nm in enumerate(GROUP_NAMES):
         qm = np.quantile(s_post[:, g], [0.16, 0.5, 0.84])
-        s2_note = "" if USE_VALLEY_MAP else f"; SRIF evidence s* {s_star[g]:.3f} sd {np.sqrt(Sigma_s[g, g]):.3f}"
+        s2_note = "" if USE_VALLEY_MAP else f"; VCE s* {s_star[g]:.3f} sd {np.sqrt(Sigma_s[g, g]):.3f}"
         print(
             f"   {nm:9s}  {' / '.join(f'{np.exp(v - hyper_loc[g]):7.3g}' for v in qm)}   "
             f"{sigma_true_g[g] / sigma0_g[g]:6.3g}   "
