@@ -1,6 +1,7 @@
 """
-MCMC orbit determination: MCMCModel (emcee sampler, priors, whitening, diagnostics,
-chain save/load) and ChainReplay (a saved chain in place of the emcee sampler).
+MCMC orbit determination: MCMCModel (emcee sampler, dynesty nested sampling with run_nested,
+or nautilus importance nested sampling with run_nautilus; priors, whitening, diagnostics, chain
+save/load) and ChainReplay (a saved chain in place of the emcee sampler).
 
 Figures live in MCMCPlots.py (the plot_* methods below forward to it); the posterior
 Gaussian-mixture split and its STM propagation live in GMM.py.
@@ -15,6 +16,7 @@ from pathlib import Path
 import emcee
 import numpy as np
 from scipy.interpolate import CubicSpline, PchipInterpolator
+from scipy.special import ndtri
 from scipy.optimize import (
     basinhopping,
     differential_evolution,
@@ -23,20 +25,20 @@ from scipy.optimize import (
     minimize,
 )
 
-# Only the commented-out run_multinest/run_dynesty block at the end of MCMCModel uses these
-import dynesty  # noqa: F401
-from dynesty import utils as dyfunc  # noqa: F401
+# MCMCModel.run_nested (and the commented-out run_multinest/run_dynesty block at the end of the class)
+import dynesty
+from dynesty import utils as dyfunc
 
 import MCMCPlots
 
-# Model whose log-probability the fork-Pool workers of MCMCModel.run evaluate: set just
-# before the pool forks, cleared after the run.
+# Model whose log-probability the fork-Pool workers of MCMCModel.run / run_nested / run_nautilus evaluate: set
+# just before the pool forks, cleared after the run.
 _FORK_MODEL = None
 
 
 class _ForkedLogProb:
     """
-    Picklable log-probability for the fork Pool of MCMCModel.run.
+    Picklable log-probability for the fork Pool of MCMCModel.run (and run_nested, run_nautilus).
 
     Pool.map pickles the function it maps for every task. A bound method of the model
     pickled the whole model, self.sampler included, and emcee's EnsembleSampler.__getstate__
@@ -46,7 +48,7 @@ class _ForkedLogProb:
     """
 
     def __init__(self, name):
-        """name: MCMCModel method to call (log_prob or log_prob_whitened)."""
+        """name: MCMCModel method to call (log_prob, log_prob_whitened, nested_loglike, ...)."""
         self.name = name
 
     def __call__(self, theta):
@@ -94,8 +96,15 @@ class ChainReplay:
     acceptance_fraction : ndarray, shape (n_walkers,)
     """
 
-    def __init__(self, full_chain, full_log_prob, stride, n_steps, tau=None,
-                 acceptance_fraction=None):
+    def __init__(
+        self,
+        full_chain,
+        full_log_prob,
+        stride,
+        n_steps,
+        tau=None,
+        acceptance_fraction=None,
+    ):
         """Store the saved run; see the class docstring for the parameters."""
         self.full_chain = np.asarray(full_chain, dtype=float)  # (n_stored, W, d)
         self.full_log_prob = np.asarray(full_log_prob, dtype=float)  # (n_stored, W)
@@ -245,7 +254,9 @@ class ValleyMap:
         self.ndim = self.e.size
         self._il = np.tril_indices(self.ndim - 1)
         self._spY = CubicSpline(self.H, self.Y, axis=0)
-        self._spC = PchipInterpolator(self.H, self.C[:, self._il[0], self._il[1]], axis=0)
+        self._spC = PchipInterpolator(
+            self.H, self.C[:, self._il[0], self._il[1]], axis=0
+        )
 
     def _parts(self, h):
         """y*(h) (n, d - 1) and C(h) (n, d - 1, d - 1), held constant beyond the grid."""
@@ -318,7 +329,8 @@ class ValleyMap:
         hh = np.linspace(self.H[0], self.H[-1], n_grid)
         _, M = self._parts(hh)
         lw = -0.5 * np.interp(hh, self.H, self.cost) + np.sum(
-            np.log(np.abs(np.diagonal(M, axis1=1, axis2=2))), axis=1)
+            np.log(np.abs(np.diagonal(M, axis1=1, axis2=2))), axis=1
+        )
         cdf = np.cumsum(np.exp(lw - lw.max()))
         h = np.interp(np.random.rand(n), cdf / cdf[-1], hh)
         return np.column_stack([h, spread * np.random.randn(n, self.ndim - 1)])
@@ -358,8 +370,18 @@ def valley_basis(e):
     return Q - np.outer(e, e @ Q)  # exact orthogonality to e (round-off)
 
 
-def build_valley_map(residuals, e, z_start, dh=0.1, dlogp_stop=25.0, h_max=50.0,
-                     residuals_batch=None, fd_step=1e-4, verbose=True, max_nfev=None):
+def build_valley_map(
+    residuals,
+    e,
+    z_start,
+    dh=0.1,
+    dlogp_stop=25.0,
+    h_max=50.0,
+    residuals_batch=None,
+    fd_step=1e-4,
+    verbose=True,
+    max_nfev=None,
+):
     """
     Profile the posterior along the direction e of whitened space and build its ValleyMap.
 
@@ -409,8 +431,11 @@ def build_valley_map(residuals, e, z_start, dh=0.1, dlogp_stop=25.0, h_max=50.0,
     def fit(h, y0):
         base = h * e
         if residuals_batch is None:
-            fun, jac = (lambda y: np.asarray(residuals(base + Q @ y), dtype=float)), "2-point"
+            fun, jac = (
+                lambda y: np.asarray(residuals(base + Q @ y), dtype=float)
+            ), "2-point"
         else:
+
             def fun(y):
                 return np.asarray(residuals_batch((base + Q @ y)[None]), dtype=float)[0]
 
@@ -418,9 +443,18 @@ def build_valley_map(residuals, e, z_start, dh=0.1, dlogp_stop=25.0, h_max=50.0,
                 Yp = y[None, :] + fd_step * np.vstack([np.eye(d1), -np.eye(d1)])
                 R = np.asarray(residuals_batch(base[None, :] + Yp @ Q.T), dtype=float)
                 return ((R[:d1] - R[d1:]) / (2.0 * fd_step)).T
+
         try:
-            sol = least_squares(fun, y0, jac=jac, method="lm", xtol=1e-12, ftol=1e-12,
-                                gtol=1e-12, max_nfev=max_nfev)
+            sol = least_squares(
+                fun,
+                y0,
+                jac=jac,
+                method="lm",
+                xtol=1e-12,
+                ftol=1e-12,
+                gtol=1e-12,
+                max_nfev=max_nfev,
+            )
             J = sol.jac if residuals_batch is None else jac(sol.x)
             cov = np.linalg.inv(J.T @ J)
             Cf = np.linalg.cholesky(0.5 * (cov + cov.T))
@@ -434,7 +468,9 @@ def build_valley_map(residuals, e, z_start, dh=0.1, dlogp_stop=25.0, h_max=50.0,
     h0 = dh * np.round((e @ z_start) / dh)
     first = fit(h0, Q.T @ z_start)
     if first is None:
-        raise RuntimeError("build_valley_map: the profile fit failed at the start point")
+        raise RuntimeError(
+            "build_valley_map: the profile fit failed at the start point"
+        )
     pts = {0: first}
     c_best = first[2]
     for side in (1, -1):
@@ -444,7 +480,9 @@ def build_valley_map(residuals, e, z_start, dh=0.1, dlogp_stop=25.0, h_max=50.0,
             res = fit(h0 + side * k * dh, y)
             if res is None:
                 if verbose:
-                    print(f"[Valley] fit failed at h = {h0 + side * k * dh:+.2f}: side stopped")
+                    print(
+                        f"[Valley] fit failed at h = {h0 + side * k * dh:+.2f}: side stopped"
+                    )
                 break
             pts[side * k] = res
             y = res[0]
@@ -462,20 +500,32 @@ def build_valley_map(residuals, e, z_start, dh=0.1, dlogp_stop=25.0, h_max=50.0,
             f"[Valley] profile along e: {H.size} points, h = {H[0]:+.2f} ... {H[-1]:+.2f} "
             f"(step {dh:g}); min cost {cmin:.3f} at h = {H[np.argmin(cost)]:+.2f}"
         )
-        loc = [i for i in range(1, H.size - 1) if cost[i] < cost[i - 1] and cost[i] <= cost[i + 1]]
+        loc = [
+            i
+            for i in range(1, H.size - 1)
+            if cost[i] < cost[i - 1] and cost[i] <= cost[i + 1]
+        ]
         print(
             "[Valley] local minima of the profile: "
-            + ", ".join(f"h {H[i]:+.2f} (dlogp {-0.5 * (cost[i] - cmin):.3f})" for i in loc)
+            + ", ".join(
+                f"h {H[i]:+.2f} (dlogp {-0.5 * (cost[i] - cmin):.3f})" for i in loc
+            )
         )
         step = max(1, int(round(1.0 / dh)))
-        print("[Valley] h, -dlogp: " + ", ".join(
-            f"{H[i]:+.1f} {0.5 * (cost[i] - cmin):.2f}" for i in range(0, H.size, step)))
+        print(
+            "[Valley] h, -dlogp: "
+            + ", ".join(
+                f"{H[i]:+.1f} {0.5 * (cost[i] - cmin):.2f}"
+                for i in range(0, H.size, step)
+            )
+        )
     return ValleyMap(e, Q, H, Y, C, cost)
 
 
 class MCMCModel:
     """
-    Bayesian parameter estimation with emcee.
+    Bayesian parameter estimation: emcee ensemble sampling (run), dynesty nested sampling
+    (run_nested) or nautilus importance nested sampling (run_nautilus) of the same posterior.
 
     Priors, likelihood from normalized residuals, optional whitening, MAP start,
     sampling, diagnostics and chain save/load.
@@ -536,7 +586,17 @@ class MCMCModel:
         Optional vectorized residuals_func, Theta (n, ndim) -> R (n, N) (e.g. one stacked
         propagation of many states), for run(vectorize=True) and the *_batch log-posteriors;
         None: off. Assign it after construction.
+    logz, logzerr : float
+        Only after run_nested or run_nautilus (or load_chain of such a run): log-evidence and
+        its error (NaN for nautilus, which gives none).
+    nested_samples, nested_logl, nested_weights : ndarray
+        Only after run_nested or run_nautilus: the weighted points (model coordinates), their
+        log-likelihoods (as the sampler samples them) and normalized posterior weights;
+        samples is an equal-weight resampling of them.
+    nested_engine : str
+        Only after run_nested ("dynesty") or run_nautilus ("nautilus").
     """
+
     def __init__(self, residuals_func, initial_params, param_priors, observed_data):
         """Store the problem; see the class docstring for the parameters."""
         self.residuals_func = residuals_func
@@ -969,7 +1029,9 @@ class MCMCModel:
 
             # Sample walkers in whitened space (identity covariance, scaled)
             pos = x0_white + spherical_spread * np.random.randn(n_walkers, self.ndim)
-            if valley is not None and valley_start:  # approximate posterior draws along the valley
+            if (
+                valley is not None and valley_start
+            ):  # approximate posterior draws along the valley
                 pos = valley.sample_start(n_walkers, spherical_spread)
             elif valley is not None:  # the same start, in the valley coordinates
                 pos = valley.from_white(pos)
@@ -1006,15 +1068,19 @@ class MCMCModel:
         )
         global _FORK_MODEL
         _FORK_MODEL = self  # inherited by the workers forked below (see _ForkedLogProb)
-        self.map_start_s = time.perf_counter() - t_start  # MAP start (0 without use_optimize)
+        self.map_start_s = (
+            time.perf_counter() - t_start
+        )  # MAP start (0 without use_optimize)
         t_sample = time.perf_counter()
         if vectorize:
             if getattr(self, "residuals_batch", None) is None:
                 raise RuntimeError("run(vectorize=True) needs residuals_batch")
             _FORK_MODEL = None
             self.n_procs = 1
-            print("[Run] Vectorized log-posterior (residuals_batch): one call per "
-                  "half-ensemble, no pool.")
+            print(
+                "[Run] Vectorized log-posterior (residuals_batch): one call per "
+                "half-ensemble, no pool."
+            )
             self.sampler = emcee.EnsembleSampler(
                 nwalkers=n_walkers,
                 ndim=self.ndim,
@@ -1026,7 +1092,12 @@ class MCMCModel:
                 self.sampler.run_mcmc(pos, n_samples, progress=True)
             else:
                 n_samples = self._run_blocks(
-                    pos, n_samples, thin_by, n_tau_target, max_samples, check_every,
+                    pos,
+                    n_samples,
+                    thin_by,
+                    n_tau_target,
+                    max_samples,
+                    check_every,
                     stranded_dlogp,
                 )
         else:
@@ -1051,7 +1122,12 @@ class MCMCModel:
                         self.sampler.run_mcmc(pos, n_samples, progress=True)
                     else:
                         n_samples = self._run_blocks(
-                            pos, n_samples, thin_by, n_tau_target, max_samples, check_every,
+                            pos,
+                            n_samples,
+                            thin_by,
+                            n_tau_target,
+                            max_samples,
+                            check_every,
                             stranded_dlogp,
                         )
             finally:
@@ -1076,12 +1152,16 @@ class MCMCModel:
                 full, logdet = valley.to_white_chain(full)
                 full_lp = full_lp - logdet
             self.sampler = ChainReplay(
-                full, full_lp, stride=thin_by,
+                full,
+                full_lp,
+                stride=thin_by,
                 n_steps=thin_by * smp.iteration,
                 acceptance_fraction=smp.acceptance_fraction,
             )
             self.sampler.emcee = smp
-        self.tau_walkers = self._kept_walkers(self.sampler.get_log_prob(), stranded_dlogp)
+        self.tau_walkers = self._kept_walkers(
+            self.sampler.get_log_prob(), stranded_dlogp
+        )
         if self.tau_walkers is not None and self.tau_walkers.size < n_walkers:
             print(
                 f"[Run] stranded walkers left out of tau: "
@@ -1098,9 +1178,15 @@ class MCMCModel:
                     "[Run] Warning: Autocorrelation time could not be reliably estimated."
                 )
             else:
-                print("[Run] Autocorrelation estimated with tol=0"
-                      + ("" if self.tau_walkers is None
-                         else f" on {self.tau_walkers.size}/{n_walkers} walkers") + ".")
+                print(
+                    "[Run] Autocorrelation estimated with tol=0"
+                    + (
+                        ""
+                        if self.tau_walkers is None
+                        else f" on {self.tau_walkers.size}/{n_walkers} walkers"
+                    )
+                    + "."
+                )
             if replay:
                 self.sampler.tau = tau
         else:
@@ -1115,9 +1201,13 @@ class MCMCModel:
                     print(
                         "[Run] Warning: Autocorrelation time could not be reliably estimated."
                     )
-        if tau is not None and not np.all(np.isfinite(tau)):  # e.g. walkers that never moved
+        if tau is not None and not np.all(
+            np.isfinite(tau)
+        ):  # e.g. walkers that never moved
             tau = None
-            print("[Run] Warning: Autocorrelation time is not finite; using the fallbacks.")
+            print(
+                "[Run] Warning: Autocorrelation time is not finite; using the fallbacks."
+            )
 
         if tau is not None:
             max_tau = np.max(tau)
@@ -1227,8 +1317,9 @@ class MCMCModel:
         with np.errstate(invalid="ignore", divide="ignore"):
             return stride * emcee.autocorr.integrated_time(ch, tol=tol, quiet=True)
 
-    def _run_blocks(self, pos, n_min, thin_by, n_tau_target, n_max, check_every,
-                    stranded_dlogp):
+    def _run_blocks(
+        self, pos, n_min, thin_by, n_tau_target, n_max, check_every, stranded_dlogp
+    ):
         """
         Sample n_min steps storing every thin_by-th, then (if n_tau_target) blocks of
         check_every steps until n_steps >= n_tau_target * max(tau) or n_max (see run).
@@ -1273,8 +1364,10 @@ class MCMCModel:
             if n_done >= n_tau_target * tau_max:
                 return n_done
             if n_done >= n_max:
-                print(f"[Run] Warning: stopped at max_samples = {n_max} before "
-                      f"{n_tau_target:g} x max(tau).")
+                print(
+                    f"[Run] Warning: stopped at max_samples = {n_max} before "
+                    f"{n_tau_target:g} x max(tau)."
+                )
                 return n_done
             n_run = min(block, n_max - n_done)
 
@@ -1294,6 +1387,9 @@ class MCMCModel:
         """
         if self.samples is None:
             print("Run MCMC first.")
+            return
+        if self.sampler is None and getattr(self, "logz", None) is not None:
+            self._nested_summary()
             return
 
         print("")
@@ -1487,10 +1583,15 @@ class MCMCModel:
         -------
         ndarray, shape (n, m)
         """
-        Theta = np.atleast_2d(np.asarray(Z, dtype=float)) @ self.whiten_L.T + self.whiten_mean
+        Theta = (
+            np.atleast_2d(np.asarray(Z, dtype=float)) @ self.whiten_L.T
+            + self.whiten_mean
+        )
         return np.hstack(
-            [np.asarray(self.residuals_batch(Theta), dtype=float),
-             np.array([self.prior_residuals(th) for th in Theta], dtype=float)]
+            [
+                np.asarray(self.residuals_batch(Theta), dtype=float),
+                np.array([self.prior_residuals(th) for th in Theta], dtype=float),
+            ]
         )
 
     def whitened_residuals(self, z):
@@ -1501,8 +1602,10 @@ class MCMCModel:
         """
         theta = self.whiten_L @ np.asarray(z, dtype=float) + self.whiten_mean
         return np.concatenate(
-            [np.atleast_1d(np.asarray(self.residuals_func(theta), dtype=float)),
-             self.prior_residuals(theta)]
+            [
+                np.atleast_1d(np.asarray(self.residuals_func(theta), dtype=float)),
+                self.prior_residuals(theta),
+            ]
         )
 
     def setup_valley_map(self, direction, start=None, residuals=None, **kwargs):
@@ -1537,7 +1640,9 @@ class MCMCModel:
             Also stored as self.valley; the build wall time in self.valley_build_s [s].
         """
         if not getattr(self, "is_whitened", False):
-            raise RuntimeError("setup_valley_map needs whitening (setup_whitening first)")
+            raise RuntimeError(
+                "setup_valley_map needs whitening (setup_whitening first)"
+            )
         t0 = time.perf_counter()
         g = np.asarray(direction, dtype=float)
         e = self.whiten_L.T @ g
@@ -1549,8 +1654,10 @@ class MCMCModel:
             self.whitened_residuals if residuals is None else residuals, e, z0, **kwargs
         )
         self.valley_build_s = time.perf_counter() - t0
-        print(f"[Timing] valley map {self.valley_build_s:.1f} s ({self.valley.H.size} profile "
-              f"points)")
+        print(
+            f"[Timing] valley map {self.valley_build_s:.1f} s ({self.valley.H.size} profile "
+            f"points)"
+        )
         return self.valley
 
     def log_prob_valley(self, v):
@@ -1632,15 +1739,30 @@ class MCMCModel:
         if self.samples is None:
             raise ValueError("No samples to save: run the sampler first.")
         path = Path(MCMCPlots.figure_dir() / "chain.npz" if path is None else path)
-        data = {"samples": np.asarray(self.samples), "log_probs": np.asarray(self.log_probs)}
-        for key in ("chain", "log_prob_chain", "tau", "burn_in", "thin", "run_wall_s", "map_start_s",
-                    "n_procs"):
+        data = {
+            "samples": np.asarray(self.samples),
+            "log_probs": np.asarray(self.log_probs),
+        }
+        for key in (
+            "chain",
+            "log_prob_chain",
+            "tau",
+            "burn_in",
+            "thin",
+            "run_wall_s",
+            "map_start_s",
+            "n_procs",
+        ):
             val = getattr(self, key, None)
             if val is not None:
                 data[key] = np.asarray(val)
         if getattr(self, "is_whitened", False):
             data["whiten_mean"] = np.asarray(self.whiten_mean)
             data["whiten_L"] = np.asarray(self.whiten_L)
+        for key in self._NESTED_KEYS:  # run_nested / run_nautilus only
+            val = getattr(self, key, None)
+            if val is not None:
+                data[key] = np.asarray(val)
         if getattr(self, "valley", None) is not None:
             for key, val in self.valley.arrays().items():
                 data[f"valley_{key}"] = np.asarray(val)
@@ -1711,10 +1833,18 @@ class MCMCModel:
             self.whiten_L = data["whiten_L"]
             self.whiten_Linv = np.linalg.inv(self.whiten_L)
             self.is_whitened = True
+        for key in self._NESTED_KEYS:  # a run_nested / run_nautilus run
+            if key in data:
+                val = data[key]
+                setattr(self, key, val.item() if val.ndim == 0 else val)
         if "valley_H" in data:  # the run's valley map (its chains are in z already)
             self.valley = ValleyMap(
-                data["valley_e"], data["valley_Q"], data["valley_H"], data["valley_Y"],
-                data["valley_C"], data.get("valley_cost"),
+                data["valley_e"],
+                data["valley_Q"],
+                data["valley_H"],
+                data["valley_Y"],
+                data["valley_C"],
+                data.get("valley_cost"),
             )
         self.sampler = None
         if "full_chain" in data:
@@ -1727,7 +1857,9 @@ class MCMCModel:
                 acceptance_fraction=data["acceptance_fraction"],
             )
         print(f"[Chain] loaded {path}")
-        return {k[len("extra_") :]: v for k, v in data.items() if k.startswith("extra_")}
+        return {
+            k[len("extra_") :]: v for k, v in data.items() if k.startswith("extra_")
+        }
 
     def get_map_estimate(self):
         """
@@ -1750,7 +1882,9 @@ class MCMCModel:
         map_params = self.samples[idx_max]
         return map_params
 
-    def find_map(self, starts=None, log_target=None, polish=True, max_nfev=4000, verbose=True):
+    def find_map(
+        self, starts=None, log_target=None, polish=True, max_nfev=4000, verbose=True
+    ):
         """
         Posterior mode: an optimum, not a sample (unlike get_map_estimate).
 
@@ -1807,7 +1941,9 @@ class MCMCModel:
 
         def residuals_map(z):
             theta = to_theta(z)
-            return np.concatenate([self.residuals_func(theta), self.prior_residuals(theta)])
+            return np.concatenate(
+                [self.residuals_func(theta), self.prior_residuals(theta)]
+            )
 
         cands = []
         for k, x0 in enumerate(starts):
@@ -1825,7 +1961,13 @@ class MCMCModel:
                 max_nfev=max_nfev,
             )
             cands.append((target(x0), f"start {k}", x0))
-            cands.append((target(to_theta(sol.x)), f"optimum from start {k} ({sol.status})", to_theta(sol.x)))
+            cands.append(
+                (
+                    target(to_theta(sol.x)),
+                    f"optimum from start {k} ({sol.status})",
+                    to_theta(sol.x),
+                )
+            )
 
         if polish:
             lp0, _, x0 = max(cands, key=lambda c: c[0])
@@ -1834,7 +1976,9 @@ class MCMCModel:
                 if self.samples is not None and len(self.samples) > self.ndim:
                     C = np.cov(np.asarray(self.samples, dtype=float).T)
                     try:
-                        L = np.linalg.cholesky(C + 1e-12 * np.trace(C) / self.ndim * np.eye(self.ndim))
+                        L = np.linalg.cholesky(
+                            C + 1e-12 * np.trace(C) / self.ndim * np.eye(self.ndim)
+                        )
                     except np.linalg.LinAlgError:
                         L = None
                 if L is None and use_whitened:
@@ -1847,16 +1991,28 @@ class MCMCModel:
                     v = target(m + L @ u)
                     return -(v if np.isfinite(v) else floor)
 
-                sol = minimize(neg_target, np.zeros(self.ndim), method="Powell",
-                               options=dict(xtol=1e-8, ftol=1e-12, maxfev=20_000))
+                sol = minimize(
+                    neg_target,
+                    np.zeros(self.ndim),
+                    method="Powell",
+                    options=dict(xtol=1e-8, ftol=1e-12, maxfev=20_000),
+                )
                 x1 = m + L @ sol.x
-                cands.append((target(x1), f"polish (Powell, {'ok' if sol.success else 'stopped'})", x1))
+                cands.append(
+                    (
+                        target(x1),
+                        f"polish (Powell, {'ok' if sol.success else 'stopped'})",
+                        x1,
+                    )
+                )
 
         best = max(range(len(cands)), key=lambda i: cands[i][0])
         theta_map = np.array(cands[best][2], dtype=float)
         if verbose:
             what = "log posterior" if log_target is None else "log target"
-            print(f"\n[MAP] {what} (least squares on measurement + prior residuals, then polish):")
+            print(
+                f"\n[MAP] {what} (least squares on measurement + prior residuals, then polish):"
+            )
             for i, (lp, label, _) in enumerate(cands):
                 print(f"  {label:32s} {lp:14.6f}{'  <- MAP' if i == best else ''}")
             print("[MAP] theta_map:\n", theta_map)
@@ -1914,13 +2070,16 @@ class MCMCModel:
 
         if split:
             half = n_steps // 2
-            chain = np.concatenate([chain[:, :half], chain[:, n_steps - half :]], axis=0)
+            chain = np.concatenate(
+                [chain[:, :half], chain[:, n_steps - half :]], axis=0
+            )
 
         n_chains, n_samples, _ = chain.shape
         if n_chains < 2 or n_samples < 2:
             raise ValueError(
                 f"Gelman-Rubin needs at least 2 chains of at least 2 samples, got "
-                f"{n_chains} chains of {n_samples}" + (" after splitting." if split else ".")
+                f"{n_chains} chains of {n_samples}"
+                + (" after splitting." if split else ".")
             )
 
         chain_means = np.mean(chain, axis=1)  # (n_chains, ndim)
@@ -2064,7 +2223,6 @@ class MCMCModel:
 
         cov = np.cov(self.samples.T)
         return theta_hat, cov
-
 
     # ------------------------------------------------------------------
     # Figures: every plot lives in MCMCPlots; these methods only pass the model.
@@ -2248,311 +2406,596 @@ class MCMCModel:
         """
         return MCMCPlots.legacy_autocorrelation(self, *args, **kwargs)
 
-    '''
-    def run_multinest(
-        self,
-        n_live_points=1000,
-        evidence_tolerance=0.1,
-        sampling_efficiency=0.3,
-        outputfiles_basename="chains/multinest_",
-        resume=False,
-        verbose=True,
-        multimodal=True,
-        importance_nested_sampling=True,
-        max_modes=100,
-        use_MPI=False,
-    ):
+    # ------------------------------------------------------------------
+    # Nested sampling (dynesty)
+    # ------------------------------------------------------------------
+    # Arrays of a run_nested / run_nautilus run that save_chain stores and load_chain restores
+    _NESTED_KEYS = (
+        "logz",
+        "logzerr",
+        "nested_information",
+        "nested_ncall",
+        "nested_niter",
+        "nested_samples",
+        "nested_logl",
+        "nested_weights",
+        "nested_engine",
+    )
+
+    def _nested_setup(self):
         """
-        Run nested sampling with PyMultiNest.
+        Closed forms of the param_priors for run_nested (normal and uniform; scipy otherwise).
 
-        Notes
-        -----
-        - Assumes priors are proper scipy.stats distributions with .ppf().
-        - Unlike emcee, there is no burn-in / thinning / walkers concept.
-        - Stores:
-            self.samples   -> equal-weight posterior samples, shape (Ns, ndim)
-            self.log_probs -> recomputed log-posterior on self.samples
-            self.logZ      -> global log-evidence
-            self.logZerr   -> evidence uncertainty
-            self.multinest_stats -> full stats dict from Analyzer
+        Sets _nested_kind (1 normal, 2 uniform, 0 other), _nested_loc and _nested_scale (mean
+        and sd, or lower bound and width), and _nested_extra: True when a subclass overrides
+        log_prior, whose difference to the product of param_priors then goes into the
+        likelihood of run_nested.
         """
-        try:
-            import pymultinest
-        except ImportError as e:
-            raise ImportError(
-                "PyMultiNest is not installed. Install pymultinest and the MultiNest "
-                "library first."
-            ) from e
+        kind, loc, scale = [], [], []
+        for p in self.param_priors:
+            name = getattr(getattr(p, "dist", None), "name", None)
+            if name == "norm":
+                kind.append(1)
+                loc.append(float(p.mean()))
+                scale.append(float(p.std()))
+            elif name == "uniform":
+                lo, hi = p.support()
+                kind.append(2)
+                loc.append(float(lo))
+                scale.append(float(hi - lo))
+            else:
+                kind.append(0)
+                loc.append(np.nan)
+                scale.append(np.nan)
+        self._nested_kind = np.array(kind)
+        self._nested_loc = np.array(loc)
+        self._nested_scale = np.array(scale)
+        self._nested_extra = type(self).log_prior is not MCMCModel.log_prior
 
-        os.makedirs(os.path.dirname(outputfiles_basename) or ".", exist_ok=True)
+    def nested_prior_transform(self, u):
+        """
+        Unit cube -> model coordinates: theta_i = param_priors[i].ppf(u_i) (closed form for
+        normal and uniform priors).
 
-        # -------- prior transform: unit cube -> physical parameter space --------
-        def prior_transform(cube, ndim, nparams):
-            for i, p in enumerate(self.param_priors):
-                u = float(cube[i])
+        Parameters
+        ----------
+        u : array_like, shape (ndim,)
 
-                # keep away from exact 0/1 for bounded/infinite-tail priors
-                u = min(max(u, 1e-12), 1.0 - 1e-12)
+        Returns
+        -------
+        ndarray, shape (ndim,)
+        """
+        u = np.clip(np.asarray(u, dtype=float), 1e-300, 1.0 - 1e-16)
+        k, loc, sc = self._nested_kind, self._nested_loc, self._nested_scale
+        theta = np.empty(self.ndim)
+        m = k == 1
+        theta[m] = loc[m] + sc[m] * ndtri(u[m])
+        m = k == 2
+        theta[m] = loc[m] + sc[m] * u[m]
+        for i in np.flatnonzero(k == 0):
+            theta[i] = self.param_priors[i].ppf(u[i])
+        return theta
 
-                try:
-                    cube[i] = p.ppf(u)
-                except Exception as e:
-                    raise ValueError(
-                        f"Prior {i} does not support a valid .ppf() transform required "
-                        f"by PyMultiNest. Define a custom transform for that prior."
-                    ) from e
+    def nested_log_prior_sum(self, Theta):
+        """
+        sum_i log param_priors[i].pdf(theta_i): the density of nested_prior_transform.
 
-                if not np.isfinite(cube[i]):
-                    raise ValueError(
-                        f"Prior transform produced non-finite value for parameter {i}."
-                    )
+        Parameters
+        ----------
+        Theta : array_like, shape (..., ndim)
 
-        # -------- log-likelihood in physical parameter space --------
-        def loglike(cube, ndim, nparams):
-            theta = np.array([cube[i] for i in range(self.ndim)], dtype=float)
-            ll = self.log_likelihood(theta)
-
-            # MultiNest expects a very small finite value, not -inf/nan
-            if not np.isfinite(ll):
-                return -1e100
-            return float(ll)
-
-        print("")
-        print(
-            f"[RunMultiNest] Starting PyMultiNest with "
-            f"{n_live_points} live points..."
-        )
-
-        pymultinest.run(
-            LogLikelihood=loglike,
-            Prior=prior_transform,
-            n_dims=self.ndim,
-            n_params=self.ndim,
-            outputfiles_basename=outputfiles_basename,
-            resume=resume,
-            verbose=verbose,
-            multimodal=multimodal,
-            importance_nested_sampling=importance_nested_sampling,
-            n_live_points=n_live_points,
-            evidence_tolerance=evidence_tolerance,
-            sampling_efficiency=sampling_efficiency,
-            max_modes=max_modes,
-            use_MPI=use_MPI,
-        )
-
-        # -------- read results back --------
-        analyzer = pymultinest.Analyzer(
-            n_params=self.ndim,
-            outputfiles_basename=outputfiles_basename,
-        )
-
-        stats = analyzer.get_stats()
-        posterior = analyzer.get_equal_weighted_posterior()
-
-        # PyMultiNest returns samples with one extra column in this output.
-        # Keep only parameter columns.
-        self.samples = np.asarray(posterior[:, : self.ndim], dtype=float)
-
-        # Recompute log-posterior so downstream methods (MAP, corner overlays, etc.)
-        # continue to work with your existing class design.
-        self.log_probs = np.array(
-            [self.log_posterior(theta) for theta in self.samples],
-            dtype=float,
-        )
-
-        self.logZ = stats["nested sampling global log-evidence"]
-        self.logZerr = stats["nested sampling global log-evidence error"]
-        self.multinest_stats = stats
-        self.sampler = None
-        self.chain = None
-
-        print(f"[RunMultiNest] Finished.")
-        print(f"[RunMultiNest] logZ    = {self.logZ:.6f}")
-        print(f"[RunMultiNest] logZerr = {self.logZerr:.6f}")
-        print(f"[RunMultiNest] posterior samples: {self.samples.shape[0]}")
-
-        # Optional summary similar to your emcee printout
-        print("Parameter estimates:")
+        Returns
+        -------
+        ndarray, shape (...)
+        """
+        Theta = np.asarray(Theta, dtype=float)
+        k, loc, sc = self._nested_kind, self._nested_loc, self._nested_scale
+        out = np.zeros(Theta.shape[:-1])
         for i in range(self.ndim):
-            q16, q50, q84 = np.percentile(self.samples[:, i], [16, 50, 84])
-            print(
-                f"θ_{i}: {q50:+.10e}  "
-                f"(+{q84 - q50:.1e} / -{q50 - q16:.1e})"
-            )
+            t = Theta[..., i]
+            if k[i] == 1:
+                z = (t - loc[i]) / sc[i]
+                out = out - 0.5 * z * z - np.log(sc[i]) - 0.5 * np.log(2.0 * np.pi)
+            elif k[i] == 2:
+                inside = (t >= loc[i]) & (t <= loc[i] + sc[i])
+                out = out + np.where(inside, -np.log(sc[i]), -np.inf)
+            else:
+                out = out + self.param_priors[i].logpdf(t)
+        return out
 
+    def nested_loglike(self, theta):
+        """
+        Log-likelihood that run_nested samples: log_likelihood, plus log_prior minus
+        nested_log_prior_sum when a subclass overrides log_prior (e.g. a chart Jacobian), so
+        that prior transform x likelihood = the posterior of log_posterior. -inf outside the
+        prior support or where the residuals are not finite (dynesty rejects such points).
 
-    def run_dynesty(
+        Parameters
+        ----------
+        theta : array_like, shape (ndim,)
+            Model coordinates.
+
+        Returns
+        -------
+        float
+        """
+        theta = np.asarray(theta, dtype=float)
+        extra = 0.0
+        if self._nested_extra:
+            lp = self.log_prior(theta)
+            if not np.isfinite(lp):
+                return -np.inf
+            extra = lp - float(self.nested_log_prior_sum(theta))
+        ll = self.log_likelihood(theta) + extra
+        return float(ll) if np.isfinite(ll) else -np.inf
+
+    def nested_prior_transform_batch(self, U):
+        """
+        nested_prior_transform of many points.
+
+        Parameters
+        ----------
+        U : array_like, shape (n, ndim)
+            Points of the unit cube.
+
+        Returns
+        -------
+        ndarray, shape (n, ndim)
+            Model coordinates.
+        """
+        U = np.clip(np.atleast_2d(np.asarray(U, dtype=float)), 1e-300, 1.0 - 1e-16)
+        k, loc, sc = self._nested_kind, self._nested_loc, self._nested_scale
+        Theta = np.empty_like(U)
+        m = k == 1
+        Theta[:, m] = loc[m] + sc[m] * ndtri(U[:, m])
+        m = k == 2
+        Theta[:, m] = loc[m] + sc[m] * U[:, m]
+        for i in np.flatnonzero(k == 0):
+            Theta[:, i] = self.param_priors[i].ppf(U[:, i])
+        return Theta
+
+    def nested_loglike_batch(self, Theta):
+        """
+        nested_loglike of many points: one call of residuals_batch when it is set, else
+        log_likelihood point by point.
+
+        Parameters
+        ----------
+        Theta : array_like, shape (n, ndim)
+            Model coordinates.
+
+        Returns
+        -------
+        ndarray, shape (n,)
+            -inf outside the prior support (of a subclass's log_prior) and where the
+            residuals are not finite.
+        """
+        Theta = np.atleast_2d(np.asarray(Theta, dtype=float))
+        extra = np.zeros(Theta.shape[0])
+        if self._nested_extra:
+            lp = np.array([self.log_prior(th) for th in Theta], dtype=float)
+            extra = lp - self.nested_log_prior_sum(Theta)
+        ok = np.isfinite(extra)
+        ll = np.full(Theta.shape[0], -np.inf)
+        if ok.any():
+            if getattr(self, "residuals_batch", None) is not None:
+                R = np.asarray(self.residuals_batch(Theta[ok]), dtype=float)
+                ll[ok] = -0.5 * np.sum(R**2, axis=-1)
+            else:
+                ll[ok] = [self.log_likelihood(th) for th in Theta[ok]]
+        ll = ll + extra
+        ll[~np.isfinite(ll)] = -np.inf
+        return ll
+
+    def run_nested(
         self,
-        nlive=500,
+        nlive=1000,
         dlogz=0.1,
+        sample="rslice",
+        bound="multi",
+        slices=None,
+        walks=None,
         maxiter=None,
         maxcall=None,
-        sample="rwalk",
-        bound="multi",
-        bootstrap=0,
-        enlarge=None,
-        walks=25,
-        slices=5,
-        update_interval=None,
-        wt_kwargs=None,
-        use_dynamic=False,
-        dynamic_kwargs=None,
-        resample_equal=True,
-        print_progress=True,
+        seed=None,
+        n_procs=None,
+        n_equal=None,
+        print_every=1000,
+        **sampler_kwargs,
     ):
         """
-        Run nested sampling with dynesty.
+        Sample the posterior with dynesty nested sampling (static NestedSampler).
+
+        Same posterior as run: prior = the product of param_priors (through
+        nested_prior_transform), likelihood = nested_loglike (log_likelihood, plus any extra
+        log_prior term of a subclass). Nested sampling shrinks from the prior to the
+        posterior, so it needs no walker start, MAP search, burn-in or autocorrelation time,
+        and no coordinates adapted to the posterior (the whitening and the valley map are not
+        used); it also returns the log-evidence. The posterior is the weighted set of dead and
+        final live points; samples is an equal-weight (systematic) resampling of it, in model
+        coordinates as after run.
 
         Parameters
         ----------
         nlive : int
-            Number of live points.
+            Live points.
         dlogz : float
-            Stopping criterion on remaining evidence.
-        maxiter, maxcall : int or None
-            Optional hard limits passed to dynesty.
-        sample : str
-            dynesty sampling method, e.g. 'rwalk', 'rslice', 'slice', 'unif'.
-        bound : str
-            Bounding method, e.g. 'multi', 'single', 'balls', 'none'.
-        bootstrap : int
-            dynesty bootstrap setting for bounding.
-        enlarge : float or None
-            Optional enlargement factor for bounds.
-        walks : int
-            Number of walks for rwalk.
-        slices : int
-            Number of slices for slice/rslice.
-        update_interval : int/float or None
-            dynesty update interval.
-        wt_kwargs : dict or None
-            Passed to dynesty.utils.resample_equal if needed later.
-        use_dynamic : bool
-            If True, use DynamicNestedSampler. Otherwise NestedSampler.
-        dynamic_kwargs : dict or None
-            Extra kwargs for DynamicNestedSampler.run_nested().
-        resample_equal : bool
-            If True, convert weighted posterior samples into equal-weight samples.
-        print_progress : bool
-            Show dynesty progress bar.
+            Stop when the estimated remaining log-evidence is below dlogz.
+        sample, bound : str
+            dynesty proposal ("rslice", "rwalk", "slice", "unif", ...) and bounding
+            ("multi", "single", "none", ...).
+        slices, walks : int, optional
+            Slices per proposal (slice samplers) / steps per proposal (rwalk); None: dynesty's
+            default.
+        maxiter, maxcall : int, optional
+            Hard limits on iterations / likelihood calls.
+        seed : int, optional
+            Seed of dynesty's random state and of the equal-weight resampling.
+        n_procs : int, optional
+            Pool size (fork context, the model inherited by the workers as in run; proposals
+            are made in batches of n_procs). None: the environment variable MCMC_PROCS, else
+            all CPUs; 1: no pool.
+        n_equal : int, optional
+            Equal-weight samples (default: as many as the weighted points).
+        print_every : int
+            Progress line every print_every iterations (0: none).
+        **sampler_kwargs
+            Further keyword arguments of dynesty.NestedSampler (e.g. bootstrap, enlarge,
+            update_interval).
+
+        Returns
+        -------
+        dynesty.results.Results
+            Also stored as self.nested_results. Sets samples, log_probs (log_posterior of the
+            samples), logz, logzerr, nested_samples / _logl / _weights, nested_information
+            (nats), nested_ncall, nested_niter, run_wall_s, n_procs; sampler, chain, tau =
+            None, burn_in = 0, thin = 1.
         """
+        self._nested_setup()
+        rstate = np.random.default_rng(seed)
+        kw = dict(nlive=int(nlive), bound=bound, sample=sample, rstate=rstate)
+        if slices is not None:
+            kw["slices"] = int(slices)
+        if walks is not None:
+            kw["walks"] = int(walks)
+        kw.update(sampler_kwargs)
+        if n_procs is None:
+            n_procs = int(os.environ.get("MCMC_PROCS", "0")) or (os.cpu_count() or 1)
+        n_procs = max(1, int(n_procs))
 
-        print("")
+        def _progress(results, niter, ncall, **kwargs):
+            if print_every and (
+                niter % int(print_every) == 0 or kwargs.get("add_live_it") == 1
+            ):
+                args = dyfunc.get_print_fn_args(
+                    results,
+                    niter,
+                    ncall,
+                    **{k: v for k, v in kwargs.items() if k != "pbar"},
+                )
+                print(
+                    "[Nested] iter "
+                    + str(args.niter)
+                    + " | "
+                    + " | ".join(args.long_str),
+                    flush=True,
+                )
+
         print(
-            f"[Dynesty] Starting {'dynamic ' if use_dynamic else ''}nested sampling "
-            f"with nlive={nlive}, sample='{sample}', bound='{bound}'"
+            f"\n[Nested] dynesty NestedSampler: nlive {nlive}, sample '{sample}', bound "
+            f"'{bound}', dlogz {dlogz}, {n_procs} process(es)"
         )
-
-        if wt_kwargs is None:
-            wt_kwargs = {}
-        if dynamic_kwargs is None:
-            dynamic_kwargs = {}
-
-        # -------- Prior transform --------
-        # dynesty samples u in [0,1]^ndim and maps to theta through the prior inverse CDF
-        def prior_transform(u):
-            theta = np.empty(self.ndim)
-            for i, prior in enumerate(self.param_priors):
-                val = prior.ppf(u[i])
-                if not np.isfinite(val):
-                    raise ValueError(
-                        f"Prior {i} returned non-finite value in ppf at u={u[i]:.6e}"
+        if self._nested_extra:
+            print(
+                "[Nested] the subclass's log_prior differs from the product of param_priors: "
+                "the difference goes into the likelihood"
+            )
+        global _FORK_MODEL
+        t0 = time.perf_counter()
+        run_kw = dict(
+            dlogz=dlogz,
+            maxiter=maxiter,
+            maxcall=maxcall,
+            print_progress=bool(print_every),
+            print_func=_progress,
+        )
+        if n_procs == 1:
+            smp = dynesty.NestedSampler(
+                self.nested_loglike, self.nested_prior_transform, self.ndim, **kw
+            )
+            smp.run_nested(**run_kw)
+        else:
+            _FORK_MODEL = (
+                self  # inherited by the workers forked below (see _ForkedLogProb)
+            )
+            try:
+                with multiprocessing.get_context("fork").Pool(n_procs) as pool:
+                    smp = dynesty.NestedSampler(
+                        _ForkedLogProb("nested_loglike"),
+                        _ForkedLogProb("nested_prior_transform"),
+                        self.ndim,
+                        pool=pool,
+                        queue_size=n_procs,
+                        **kw,
                     )
-                theta[i] = val
-            return theta
+                    smp.run_nested(**run_kw)
+            finally:
+                _FORK_MODEL = None
+        self.run_wall_s = time.perf_counter() - t0
+        self.n_procs = n_procs
 
-        # -------- Log-likelihood --------
-        # dynesty expects ONLY log-likelihood; priors are handled by prior_transform
-        def dynesty_loglike(theta):
-            return self.log_likelihood(theta)
-
-        sampler_kwargs = dict(
-            loglikelihood=dynesty_loglike,
-            prior_transform=prior_transform,
-            ndim=self.ndim,
-            sample=sample,
-            bound=bound,
-            bootstrap=bootstrap,
+        res = smp.results
+        self.nested_results = res
+        self.logz = float(res.logz[-1])
+        self.logzerr = float(res.logzerr[-1])
+        self.nested_information = float(res.information[-1])
+        self.nested_ncall = int(np.sum(res.ncall))
+        self.nested_niter = int(res.niter)
+        self.nested_engine = "dynesty"
+        n = self._nested_store(res.samples, res.logl, res.logwt, rstate, n_equal)
+        ess = 1.0 / np.sum(self.nested_weights**2)
+        print(
+            f"[Nested] done: {self.nested_niter} iterations, {self.nested_ncall} likelihood calls, "
+            f"{self.run_wall_s:.1f} s ({1e3 * self.run_wall_s / max(self.nested_ncall, 1):.3f} ms "
+            f"per call); logZ = {self.logz:.3f} +- {self.logzerr:.3f}, information H = "
+            f"{self.nested_information:.2f} nats; weights ESS {ess:.0f}, {n} equal-weight samples"
         )
+        return res
 
-        if enlarge is not None:
-            sampler_kwargs["enlarge"] = enlarge
-        if update_interval is not None:
-            sampler_kwargs["update_interval"] = update_interval
+    def _nested_store(self, points, logl, logw, rng, n_equal=None):
+        """
+        Store a weighted nested-sampling posterior and its equal-weight resampling.
 
-        # Method-specific tuning
-        if sample == "rwalk":
-            sampler_kwargs["walks"] = walks
-        elif sample in ("slice", "rslice"):
-            sampler_kwargs["slices"] = slices
+        Parameters
+        ----------
+        points : array_like, shape (m, ndim)
+            Weighted points (model coordinates).
+        logl : array_like, shape (m,)
+            Their log-likelihoods (as the sampler samples them).
+        logw : array_like, shape (m,)
+            Their unnormalized log posterior weights.
+        rng : numpy.random.Generator
+            Generator of the systematic resampling.
+        n_equal : int, optional
+            Equal-weight samples (default: as many as the weighted points).
 
-        # -------- Build sampler --------
-        if use_dynamic:
-            self.sampler = dynesty.DynamicNestedSampler(**sampler_kwargs)
-            self.sampler.run_nested(
-                print_progress=print_progress,
-                maxiter=maxiter,
-                maxcall=maxcall,
-                dlogz_init=dlogz,
-                **dynamic_kwargs,
-            )
-        else:
-            sampler_kwargs["nlive"] = nlive
-            self.sampler = dynesty.NestedSampler(**sampler_kwargs)
-            self.sampler.run_nested(
-                dlogz=dlogz,
-                print_progress=print_progress,
-                maxiter=maxiter,
-                maxcall=maxcall,
-            )
+        Returns
+        -------
+        int
+            Number of equal-weight samples. Sets nested_samples, nested_logl,
+            nested_weights, samples (systematic resampling, shuffled), log_probs
+            (log_posterior of the samples); sampler, chain, log_prob_chain, tau = None,
+            burn_in = 0, thin = 1, map_start_s = 0.
+        """
+        self.nested_samples = np.asarray(points, dtype=float)
+        self.nested_logl = np.asarray(logl, dtype=float)
+        logwt = np.asarray(logw, dtype=float)
+        w = np.exp(logwt - logwt.max())
+        self.nested_weights = w / w.sum()
 
-        # -------- Store results --------
-        self.results = self.sampler.results
+        # Equal-weight samples: systematic resampling, shuffled
+        n = self.nested_samples.shape[0] if n_equal is None else int(n_equal)
+        cdf = np.cumsum(self.nested_weights)
+        cdf[-1] = 1.0
+        idx = np.searchsorted(cdf, (rng.random() + np.arange(n)) / n)
+        idx = rng.permutation(np.minimum(idx, cdf.size - 1))
+        self.samples = self.nested_samples[idx]
+        # log_posterior = log_prior + log_likelihood = nested_logl + the transform's density
+        self.log_probs = self.nested_logl[idx] + self.nested_log_prior_sum(self.samples)
 
-        # Raw weighted nested-sampling outputs
-        raw_samples = np.asarray(self.results.samples)  # (nsamps, ndim)
-        logwt = np.asarray(self.results.logwt)  # log-weights
-        logz_final = float(self.results.logz[-1])  # final log-evidence
-        logzerr_final = float(self.results.logzerr[-1])  # evidence error
-        logl = np.asarray(self.results.logl)  # log-likelihoods
-
-        # Normalized posterior weights
-        weights = np.exp(logwt - logz_final)
-
-        self.logz = logz_final
-        self.logzerr = logzerr_final
-        self.posterior_weights = weights
-        self.raw_ns_samples = raw_samples
-        self.raw_ns_logl = logl
-
-        # Equal-weight posterior resampling if requested
-        if resample_equal:
-            self.samples = dyfunc.resample_equal(raw_samples, weights, **wt_kwargs)
-            # Posterior "log probs" only up to a constant unless priors are recomputed
-            self.log_probs = np.array(
-                [self.log_posterior(theta) for theta in self.samples]
-            )
-        else:
-            self.samples = raw_samples
-            self.log_probs = np.array(
-                [self.log_posterior(theta) for theta in self.samples]
-            )
-
-        # dynesty does not have walkers/chains like emcee
+        self.sampler = None
         self.chain = None
         self.log_prob_chain = None
+        self.tau = None
+        self.burn_in = 0
+        self.thin = 1
+        self.map_start_s = 0.0
+        return n
 
-        # Simple posterior summaries
-        mean = np.average(raw_samples, axis=0, weights=weights)
-        cov = np.cov(raw_samples.T, aweights=weights)
+    def run_nautilus(
+        self,
+        n_live=2000,
+        n_eff=10000,
+        f_live=0.01,
+        n_shell=1,
+        n_networks=4,
+        n_batch=None,
+        discard_exploration=False,
+        n_like_max=np.inf,
+        timeout=np.inf,
+        seed=None,
+        n_procs=None,
+        n_equal=None,
+        print_every=20000,
+        verbose=False,
+        **sampler_kwargs,
+    ):
+        """
+        Sample the posterior with nautilus (importance nested sampling, neural-network bounds).
 
-        self.posterior_mean = mean
-        self.posterior_cov = cov
+        Same posterior and prior transform as run_nested (nested_prior_transform_batch,
+        nested_loglike_batch), so the same model runs with either. nautilus learns the shape
+        of the likelihood with neural networks, keeps every likelihood call (importance
+        weights), and calls the likelihood in batches: with residuals_batch set (e.g. one
+        stacked propagation of many states), each batch is one vectorized call per process.
+        It returns the log-evidence but no error estimate for it (logzerr = NaN).
 
-        print(f"[Dynesty] Done.")
-        print(f"[Dynesty] logZ  = {self.logz:.6f}")
-        print(f"[Dynesty] logZerr = {self.logzerr:.6f}")
-        print(f"[Dynesty] Posterior mean = {self.posterior_mean}")
+        Parameters
+        ----------
+        n_live : int
+            Live points (nautilus default 2000).
+        n_eff : float
+            Stop when the effective sample size of the weighted posterior reaches n_eff.
+        f_live : float
+            Stop building shells when the live set holds less than this evidence fraction.
+        n_shell : int
+            Minimum points per shell.
+        n_networks : int
+            Networks per bound.
+        n_batch : int, optional
+            Likelihood calls per step (default: the smallest multiple of the process count
+            that is at least 100).
+        discard_exploration : bool
+            Drop the points of the exploration phase (unbiased posterior and evidence, at
+            some cost).
+        n_like_max, timeout : float
+            Hard limits on likelihood calls / seconds.
+        seed : int, optional
+            Seed of nautilus and of the equal-weight resampling.
+        n_procs : int, optional
+            Pool size (fork context, the model inherited by the workers as in run; each batch
+            is split into n_procs vectorized calls). None: the environment variable
+            MCMC_PROCS, else all CPUs; 1: no pool.
+        n_equal : int, optional
+            Equal-weight samples (default: as many as the weighted points).
+        print_every : int
+            Progress line every print_every likelihood calls (0: none). The run is then made of
+            nautilus runs resumed every print_every calls, the same algorithm (its state lives in
+            the sampler).
+        verbose : bool
+            nautilus's own progress display (carriage returns: for a terminal, not a log file).
+        **sampler_kwargs
+            Further keyword arguments of nautilus.Sampler (e.g. n_update, enlarge_per_dim,
+            split_threshold, filepath).
 
-        return self.results
-    '''
+        Returns
+        -------
+        nautilus.Sampler
+            Also stored as self.nautilus_sampler. Sets samples, log_probs, logz, logzerr
+            (NaN), nested_samples / _logl / _weights, nested_information (nats, from the
+            weights), nested_ncall, nested_niter (bounds built), nested_engine = "nautilus",
+            run_wall_s, n_procs; sampler, chain, tau = None, burn_in = 0, thin = 1.
+        """
+        import nautilus
+
+        self._nested_setup()
+        if n_procs is None:
+            n_procs = int(os.environ.get("MCMC_PROCS", "0")) or (os.cpu_count() or 1)
+        n_procs = max(1, int(n_procs))
+        kw = dict(
+            n_dim=self.ndim,
+            n_live=int(n_live),
+            n_networks=int(n_networks),
+            vectorized=True,
+            pass_dict=False,
+            seed=seed,
+        )
+        if n_batch is not None:
+            kw["n_batch"] = int(n_batch)
+        kw.update(sampler_kwargs)
+        print(
+            f"\n[Nautilus] n_live {n_live}, n_eff {n_eff}, f_live {f_live}, {n_procs} process(es), "
+            f"likelihood {'residuals_batch' if getattr(self, 'residuals_batch', None) is not None else 'point by point'}"
+        )
+        if self._nested_extra:
+            print(
+                "[Nautilus] the subclass's log_prior differs from the product of param_priors: "
+                "the difference goes into the likelihood"
+            )
+        global _FORK_MODEL
+        t0 = time.perf_counter()
+        run_kw = dict(
+            f_live=f_live,
+            n_shell=n_shell,
+            n_eff=n_eff,
+            discard_exploration=discard_exploration,
+            verbose=verbose,
+        )
+
+        def _run(smp):
+            """smp.run in chunks of print_every calls, a progress line after each."""
+            if not print_every:
+                return smp.run(n_like_max=n_like_max, timeout=timeout, **run_kw)
+            while True:
+                n0 = smp.n_like
+                left = timeout - (time.perf_counter() - t0)
+                ok = smp.run(
+                    n_like_max=min(n_like_max, n0 + int(print_every)),
+                    timeout=left,
+                    **run_kw,
+                )
+                lz, ne = smp.log_z, smp.n_eff
+                print(
+                    f"[Nautilus] calls {smp.n_like} | bounds {len(smp.bounds)} | "
+                    f"{'sampling shells' if smp.explored else 'exploring'} | N_eff "
+                    f"{'n/a' if ne is None else f'{ne:.0f}'} | logZ {'n/a' if lz is None else f'{lz:+.3f}'} | "
+                    f"{time.perf_counter() - t0:.0f} s",
+                    flush=True,
+                )
+                if ok or smp.n_like >= n_like_max or smp.n_like == n0 or left <= 0:
+                    return ok
+
+        if n_procs == 1:
+            smp = nautilus.Sampler(
+                self.nested_prior_transform_batch, self.nested_loglike_batch, **kw
+            )
+            done = _run(smp)
+        else:
+            _FORK_MODEL = (
+                self  # inherited by the workers forked below (see _ForkedLogProb)
+            )
+            try:
+                with multiprocessing.get_context("fork").Pool(n_procs) as pool:
+                    smp = nautilus.Sampler(
+                        self.nested_prior_transform_batch,
+                        _ForkedLogProb("nested_loglike_batch"),
+                        pool=pool,
+                        **kw,
+                    )
+                    done = _run(smp)
+            finally:
+                _FORK_MODEL = None
+        self.run_wall_s = time.perf_counter() - t0
+        self.n_procs = n_procs
+        if not done:
+            print("[Nautilus] stopped by n_like_max or timeout before convergence")
+
+        self.nautilus_sampler = smp
+        points, log_w, log_l = smp.posterior()
+        self.nested_engine = "nautilus"
+        self.logz = float(smp.log_z)
+        self.logzerr = float("nan")
+        self.nested_ncall = int(smp.n_like)
+        self.nested_niter = int(len(smp.bounds))
+        rng = np.random.default_rng(seed)
+        n = self._nested_store(points, log_l, log_w, rng, n_equal)
+        fin = np.isfinite(self.nested_logl) & (self.nested_weights > 0)
+        self.nested_information = float(
+            np.sum(self.nested_weights[fin] * self.nested_logl[fin]) - self.logz
+        )
+        ess = 1.0 / np.sum(self.nested_weights**2)
+        print(
+            f"[Nautilus] done: {self.nested_ncall} likelihood calls, {self.nested_niter} bounds, "
+            f"{self.run_wall_s:.1f} s ({1e3 * self.run_wall_s / max(self.nested_ncall, 1):.3f} ms "
+            f"per call); logZ = {self.logz:.3f}, information H = {self.nested_information:.2f} nats; "
+            f"weights ESS {ess:.0f}, {n} equal-weight samples"
+        )
+        return smp
+
+    def _nested_summary(self):
+        """summary() of a run_nested / run_nautilus run: evidence, cost, weights ESS and parameter estimates."""
+        print("")
+        engine = str(getattr(self, "nested_engine", None) or "dynesty")
+        print(f"\n=== Nested Sampling Summary ({engine}) ===")
+        err = float(self.logzerr) if self.logzerr is not None else float("nan")
+        print(
+            f"log-evidence: {self.logz:.4f}"
+            + (f" +- {err:.4f}" if np.isfinite(err) else " (no error estimate)")
+        )
+        if getattr(self, "nested_information", None) is not None:
+            print(f"Information H: {float(self.nested_information):.3f} nats")
+        if getattr(self, "nested_ncall", None) is not None:
+            label = "Bounds" if engine == "nautilus" else "Iterations"
+            print(
+                f"{label}: {int(self.nested_niter)}, likelihood calls: {int(self.nested_ncall)}"
+            )
+        if getattr(self, "nested_weights", None) is not None:
+            w = np.asarray(self.nested_weights)
+            print(
+                f"Weighted points: {w.size}, Kish ESS of the weights: {1.0 / np.sum(w**2):.0f}"
+            )
+        print("Parameter estimates:")
+        for i in range(self.ndim):
+            q = np.percentile(self.samples[:, i], [16, 50, 84])
+            q_lower, q_upper = np.diff(q)
+            print(f"θ_{i}: {q[1]:+.10e}  (+{q_upper:.1e} / -{q_lower:.1e})")
