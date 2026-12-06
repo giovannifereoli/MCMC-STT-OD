@@ -1,0 +1,12 @@
+Case 1 comparison (drN0, dvN0 = cross-track position and velocity deviations from the batch, along N of the orbit through ref1; dGM = GM deviation from the batch; truth drN0 = +25.4 m, dvN0 = +14.4 mm/s, dGM = -0.0535 m^3/s^2; lobe split at drN0 = 14.4 m, the minimum of the exact drN0 marginal between the truth and the batch)
+
+likelihood                     n  drop    acc  n/tau        drN0 2.5/16/50/84/97.5 % [m]  P(truth lobe)  TV(drN0)  truth lvl (drN0,dvN0)  (drN0,dGM)
+Exact dynamics            516352     0  0.095   11.1    -5.1   +2.1  +26.6  +33.4  +37.4          0.694     0.000                  0.289       0.173
+STT-2 (Case 1a)           146304     0  0.085   14.0    -6.1   -0.8  +16.0  +29.5  +33.5          0.518     0.218                  0.356       0.133
+Bank, full-cov. line      216064     0  0.181   11.6    -4.2   +4.3  +29.8  +39.2  +46.9          0.748     0.214                  0.306       0.310
+Bank, position line       331904     0  0.183   11.8    -4.9   +3.0  +28.5  +37.9  +45.5          0.718     0.170                  0.254       0.274
+Single STM                182272     0  0.384  672.2    -8.9   -4.6   -0.0   +4.4   +8.8          0.001     0.718                  1.000       1.000
+
+Exact dynamics per seed: P(truth lobe) 0.684, 0.709, 0.670, 0.715 (range 0.670-0.715); steps 1000000, 1000000, 1000000, 1000000
+
+drop: stranded walkers left out; acc: mean acceptance; n/tau: steps per autocorrelation time (max over parameters; exact: the least converged seed); P(truth lobe): posterior share on the truth's side of the split; TV(drN0): total variation distance of the drN0 marginal from the exact one (60 bins); truth lvl: posterior mass denser than the truth in that plane (0 = mode, 1 = outside).

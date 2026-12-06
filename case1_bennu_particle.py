@@ -19,6 +19,9 @@ Usage
     # Case 1a with third-order STTs (not a paper case: the STT-3 row of case1_comparison.py
     # --stt3; results in case1a_bennu_particle_stt3_<stamp>):
     python case1_bennu_particle.py 1a --stt-order 3
+    # Case 1b with the bank line along the top eigenvector of the correlation matrix of the
+    # full batch covariance (not a paper case; folder suffix _bankfull):
+    python case1_bennu_particle.py 1b --bank-dir full
 
 Cases
 -----
@@ -38,6 +41,11 @@ Cases
       (21 STMs over +-5 batch sigmas), and blends the two neighbouring STM predictions
       linearly. It follows the curved valley and shows both lobes.
       Results in results/case1b_bennu_particle_stmbank_<stamp>/.
+      --bank-dir full puts the anchors on the principal axis of the normalized full batch
+      covariance instead: g = D^-1/2 u, u the top eigenvector of the correlation matrix
+      D^-1/2 cov1 D^-1/2 (D = diag cov1), so v = cov1 g / sqrt(g' cov1 g) is proportional to
+      D^1/2 u (the line is the principal axis in units of the batch sigmas). Oriented like the
+      position line. Results in results/case1b_bennu_particle_stmbank_<stamp>_bankfull/.
 stm : the single STM about ref1 (first-order Stage 2), not a paper case on its own: its chain
       is the "single STM" curve of case1_comparison.py.
       Results in results/case1_bennu_particle_stm_<stamp>/.
@@ -743,7 +751,8 @@ class StmBankResiduals:
 
     def __init__(self, s, g, sl, delta_k, r_k, phi_k, y_obs, sc_pos, sigma, obs_weights):
         self.s = np.asarray(s, dtype=float)  # (K,) anchor coordinates [batch sigmas]
-        self.g = np.asarray(g, dtype=float)  # (12,) direction (position slots only)
+        # (12,) direction (position slots only; all 12 slots with --bank-dir full)
+        self.g = np.asarray(g, dtype=float)
         self.sl = float(sl)  # batch sigma along g [km]
         self.delta_k = np.asarray(delta_k, dtype=float)  # (K, 12) anchor deviations about ref1
         self.r_k = np.asarray(r_k, dtype=float)  # (K, T, 3) anchor positions
@@ -856,7 +865,18 @@ if __name__ == "__main__":
         help="Case 1a only: order of the Stage 2 STTs (default 2; K >= 3 from Degree2Gravity, "
         "results folder case1a_bennu_particle_stt<K>)",
     )
+    ap.add_argument(
+        "--bank-dir",
+        choices=["position", "full"],
+        default="position",
+        help="Case 1b only: line of the STM bank. position (default, the paper case): the "
+        "top eigenvector of the position block of cov1; full: the top eigenvector of the "
+        "correlation matrix of the full cov1 (normalized by the batch sigmas); adds _bankfull "
+        "to the results folder",
+    )
     args = ap.parse_args()
+    if args.bank_dir != "position" and args.case != "1b":
+        ap.error("--bank-dir: Case 1b only")
     if args.stt_order != 2 and (args.case != "1a" or args.stt_order < 2):
         ap.error("--stt-order: Case 1a only, K >= 2")
     T0_SCRIPT = time.perf_counter()  # [Timing] summary at the end (run.log)
@@ -999,7 +1019,7 @@ if __name__ == "__main__":
     fig_dir = MCMCPlots.set_figure_dir(
         Path(__file__).resolve().parent
         / "results"
-        / f"{RUN_NAME}_{datetime.now().strftime('%y%m%d%H%M%S')}{'_ud' if BATCH_SOLVER == 'ud' else ''}{'_de' if args.demoves else ''}{'_valley' if args.valley else ''}"
+        / f"{RUN_NAME}_{datetime.now().strftime('%y%m%d%H%M%S')}{'_ud' if BATCH_SOLVER == 'ud' else ''}{'_de' if args.demoves else ''}{'_bankfull' if args.bank_dir == 'full' else ''}{'_valley' if args.valley else ''}"
     )
     print(
         f"[Case] {CASE}: n_obs = {n_obs}, MCMC likelihood = "
@@ -1319,15 +1339,39 @@ if __name__ == "__main__":
         _, evec_r = np.linalg.eigh(cov1[:3, :3])
         g_bank = np.zeros(12)
         g_bank[:3] = evec_r[:, -1]
+        if args.bank_dir == "full":
+            # --bank-dir full: principal axis of the normalized full covariance (top
+            # eigenvector u of the correlation matrix), g = D^-1/2 u, oriented like the
+            # position line
+            sd1 = np.sqrt(np.diag(cov1))
+            _, evec_c = np.linalg.eigh(cov1 / np.outer(sd1, sd1))
+            g_full = evec_c[:, -1] / sd1
+            if g_full @ cov1 @ g_bank < 0.0:
+                g_full = -g_full
+            print(
+                f"\n[Stage 2] --bank-dir full: correlation eigenvector "
+                f"{np.round(sd1 * g_full, 3)}, "
+                f"line-coordinate correlation with the position line "
+                f"{(g_full @ cov1 @ g_bank) / np.sqrt((g_full @ cov1 @ g_full) * (g_bank @ cov1 @ g_bank)):.4f}"
+            )
+            g_bank = g_full
         sl_bank = float(np.sqrt(g_bank @ cov1 @ g_bank))
         v_bank = cov1 @ g_bank / sl_bank
         s_bank = np.arange(-BANK_SMAX, BANK_SMAX + 1e-9, BANK_DS)
         delta_bank = s_bank[:, None] * v_bank[None, :]
-        print(
-            f"\n[Stage 2] Bank of {s_bank.size} STMs along the batch's least-determined "
-            f"position direction {np.round(evec_r[:, -1], 3)} (sigma {sl_bank * 1e3:.1f} m), "
-            f"s = {s_bank[0]:+.1f} ... {s_bank[-1]:+.1f} batch sigmas, step {BANK_DS}"
-        )
+        if args.bank_dir == "full":
+            print(
+                f"\n[Stage 2] Bank of {s_bank.size} STMs along the principal axis of the "
+                f"normalized batch covariance (position part of v {np.round(v_bank[:3] * 1e3, 2)} m "
+                f"per sigma), s = {s_bank[0]:+.1f} ... {s_bank[-1]:+.1f} batch sigmas, step "
+                f"{BANK_DS}"
+            )
+        else:
+            print(
+                f"\n[Stage 2] Bank of {s_bank.size} STMs along the batch's least-determined "
+                f"position direction {np.round(evec_r[:, -1], 3)} (sigma {sl_bank * 1e3:.1f} m), "
+                f"s = {s_bank[0]:+.1f} ... {s_bank[-1]:+.1f} batch sigmas, step {BANK_DS}"
+            )
         t_stage2 = time.time()
         r_bank, phi_bank = [], []
         for d_k in delta_bank:

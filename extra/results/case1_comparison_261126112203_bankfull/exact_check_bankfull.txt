@@ -1,0 +1,5 @@
+Exact check of the bank posteriors (20000 samples each; w = exp(-(chi2_exact - chi2_bank)/2); lobe split drN0 = 14.4 m)
+bank                         ESS   ESS/n  P(truth) bank  P(truth) rew.  |dchi2| 50/95 % batch lobe            truth lobe     drN0 2.5/50/97.5 rew.
+Bank, position line          983   0.049          0.718          0.303         1.79           17.6     6546.1   157905.5         -7.0  +6.3  +24.4
+Bank, full-cov. line         239   0.012          0.747          0.322         1.28            5.7     7312.2   182014.6         -6.3  +6.5  +24.0
+Exact dynamics                                    0.694                                                                         -5.1  +26.6  +37.4

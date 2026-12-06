@@ -1,1 +1,2 @@
 results/case1b_bennu_particle_stmbank_261126101730/chain.npz filter=lfs diff=lfs merge=lfs -text
+extra/results/case1b_bennu_particle_stmbank_261205133207_bankfull/chain.npz filter=lfs diff=lfs merge=lfs -text
