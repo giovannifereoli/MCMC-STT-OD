@@ -12,6 +12,10 @@ along the symmetry orbit, and the chart straightens it (theta = (s, ds), s = arc
 the orbit).
 
 - SymmetryChart: the chart (any SH layout through sh_pairs; default degree 2, C20..S22 at 7..11).
+  The chart coordinates hold for any force model. SymmetryChart.trajectory evaluates a flow
+  approximation (STM, STT) on the slice and rotates the result back, which needs equivariant
+  dynamics. With equivariant=False it evaluates the flow at the full Cartesian deviation
+  instead, for force models that break the symmetry (SRP, third body).
 - IdentityChart: the same interface with delta = 0 (theta = dx, plain Cartesian sampling).
 - MCMCModelChart: the MCMC sampler whose parameters are chart coordinates theta (log-prior in
   theta with the chart Jacobian, |delta| < pi).
@@ -265,6 +269,39 @@ class SymmetryChart:
         """
         return self.rotate(self.x_ref + self.slice_deviation(theta), self.angle(theta)) - self.x_ref
 
+    def trajectory(self, theta, flow, equivariant=True):
+        """
+        Trajectory of chart coordinates through a flow approximation about x_ref.
+
+        Two uses of the chart are kept apart here. The chart coordinates (to_deviation,
+        log_jacobian) hold for any force model. Propagating on the slice and rotating back
+        holds only when the flow is equivariant, phi_t(g_delta x0) = g_delta phi_t(x0)
+        (uniform spin about the field's z axis, no inertially fixed force such as SRP or a
+        third body).
+
+        Parameters
+        ----------
+        theta : array_like, shape (n,)
+            Chart coordinates.
+        flow : callable
+            flow(dx) -> ndarray, shape (N, 6): r, v at N epochs for the deviation dx (n,)
+            about x_ref, e.g. an STM or STT expansion about the reference trajectory.
+        equivariant : bool, default True
+            True: flow on the slice, then rotated back, g_delta[flow(ds)] (delta =
+            angle(theta), ds = slice_deviation(theta)). Exact in delta, so the expansion only
+            has to cover ds. False: flow at the full Cartesian deviation,
+            flow(to_deviation(theta)). This is valid for any force model, but the expansion
+            has to cover the arc of the symmetry orbit as well.
+
+        Returns
+        -------
+        ndarray, shape (N, 6)
+            r, v at the N epochs (inertial).
+        """
+        if equivariant:
+            return self.rotate(flow(self.slice_deviation(theta)), self.angle(theta))
+        return flow(self.to_deviation(theta))
+
     def from_deviation(self, dx):
         """
         Chart coordinates of a Cartesian deviation (inverse of to_deviation).
@@ -444,6 +481,28 @@ class IdentityChart:
             A float copy of theta.
         """
         return np.array(theta, dtype=float)
+
+    def trajectory(self, theta, flow, equivariant=True):
+        """
+        Trajectory of chart coordinates through a flow approximation: flow(theta).
+
+        Parameters
+        ----------
+        theta : array_like, shape (n,)
+            Chart coordinates (= deviations).
+        flow : callable
+            flow(dx) -> ndarray, shape (N, 6): r, v at N epochs for the deviation dx.
+        equivariant : bool, default True
+            Same evaluation either way (delta = 0); kept for the SymmetryChart interface.
+
+        Returns
+        -------
+        ndarray, shape (N, 6)
+            r, v at the N epochs.
+        """
+        if equivariant:
+            return self.rotate(flow(self.slice_deviation(theta)), self.angle(theta))
+        return flow(self.to_deviation(theta))
 
     def from_deviation(self, dx):
         """

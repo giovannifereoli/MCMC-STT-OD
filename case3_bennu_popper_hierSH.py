@@ -59,6 +59,9 @@ The hierarchical model
 - r0, v0 (and GM) in the symmetry chart of Case 2 (SymmetryChart): the STM surrogate on the
   slice through x_lin, rotated back by delta. The SH coordinates are absolute (body frame); the
   chart's slice SH deviation is R(-delta) C - C_lin (HierCoordinates.theta).
+  USE_FLOW_EQUIVARIANCE = False (default True; folder suffix _noequiv) keeps the chart for the
+  sampling but evaluates the surrogate at the full deviation to_deviation(theta), as a force
+  model that breaks the symmetry (SRP, third body) would need (SymmetryChart.trajectory).
 - --valley: the plain two-stage pipeline, Stage 1 (the fixed-prior SRIF) then the MCMC, with no
   knowledge of the symmetry (as USE_VALLEY_MAP of Case 2) and no variance component estimation,
   no expansion point and no surrogate (steps 4-5 below are skipped). No chart (IdentityChart: the
@@ -178,6 +181,10 @@ if __name__ == "__main__":
     # Settings
     # --------------------------
     STT_ORDER = 1  # surrogate order: 1 = STMs only (as Case 2a), 2 = second-order STTs (folder + _stt2)
+    # True: surrogate on the slice, rotated back by delta (equivariant dynamics, as here). False:
+    # surrogate at the full deviation to_deviation(theta), still sampled in the chart (force
+    # models that break the symmetry: SRP, third body). Folder + _noequiv; not used by --valley.
+    USE_FLOW_EQUIVARIANCE = True
     BATCH_SOLVER = "srif"
     # Saved chain: every run writes chain.npz into its results folder. Set LOAD_CHAIN to such a
     # file to skip the sampling and redo the diagnostics and figures from it.
@@ -309,7 +316,8 @@ if __name__ == "__main__":
         / (
             "case3_bennu_popper_hierSH_"
             + datetime.now().strftime("%y%m%d%H%M%S")
-            + ("_valley" if USE_VALLEY_MAP else (f"_stt{STT_ORDER}" if STT_ORDER > 1 else ""))
+            + ("_valley" if USE_VALLEY_MAP else
+               (f"_stt{STT_ORDER}" if STT_ORDER > 1 else "") + ("" if USE_FLOW_EQUIVARIANCE else "_noequiv"))
             + ("_quick" if args.quick else "")
         )
     )
@@ -604,9 +612,15 @@ if __name__ == "__main__":
             return prop2.propagate_deviation(sol_ref, stts_ref6, dx)[1]
 
         def residuals_normalized(theta):
-            """Doppler residuals of chart coordinates theta: surrogate on the slice, rotated back."""
-            x6 = chart.rotate(stt_trajectory(chart.slice_deviation(theta)), chart.angle(theta))
+            """
+            Doppler residuals of chart coordinates theta: surrogate on the slice, rotated back
+            (USE_FLOW_EQUIVARIANCE = False: surrogate at the full deviation to_deviation(theta)).
+            """
+            x6 = chart.trajectory(theta, stt_trajectory, equivariant=USE_FLOW_EQUIVARIANCE)
             return isl_residuals(x6, orex_state, y_obs, sigma, obs_weights)
+
+        if not USE_FLOW_EQUIVARIANCE:
+            print("[Chart] surrogate at the full deviation to_deviation(theta) (no flow equivariance)")
 
         # Walker start: d* = [0 (x_lin), s*] with covariance cov_d (above)
         x_c, s_c = x_lin, s_star
@@ -760,6 +774,7 @@ if __name__ == "__main__":
             group_of=GROUP_OF,
             centred=CENTRED,
             stt_order=np.array(STT_ORDER),
+            **({} if USE_FLOW_EQUIVARIANCE or USE_VALLEY_MAP else dict(flow_equivariance=np.array(False))),
         )
 
     try:  # on the full chain (the stranded filter below breaks its (step, walker) shape)
