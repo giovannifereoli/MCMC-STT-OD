@@ -63,6 +63,12 @@ Sampling (as scenario_ISL_SH2.py)
 - The STT is evaluated on the slice through x0_ref1 (symmetry chart) and the trajectory rotated
   back by delta: exact in delta for the dynamics for any observer (OREx enters only through
   the measurement of the rotated trajectory). USE_SYMMETRY_CHART = False samples dx directly.
+- USE_FLOW_EQUIVARIANCE = True (default) is that propagation. False (results folder suffix
+  _noequiv) still samples in the chart, with the same prior and chart Jacobian, but evaluates
+  the STT at the full deviation dx = to_deviation(theta) (SymmetryChart.trajectory). The chart
+  coordinates hold for any force model; the rotation trick needs equivariant dynamics, so a
+  force that breaks the symmetry (SRP, third body) needs False. With the present gravity-only
+  dynamics, False gives the plain STT's error along the crescent.
 - MCMC in chart coordinates theta (MCMCModelChart); the exact check (nonlinear propagation of
   N_EXACT_CHECK posterior samples) reports the importance-sampling ESS of the surrogate.
 - STT_ORDER = 1 (default): the Stage-2 surrogate uses the STMs only; 2 adds the second-order
@@ -223,6 +229,11 @@ if __name__ == "__main__":
     CASE = "2a"
     STT_ORDER = 1  # surrogate order: 1 = STMs only, 2 = second-order STTs (on the slice; folder + _stt2)
     USE_SYMMETRY_CHART = True  # False: sample dx with the plain STT (fails along the crescent)
+    # True: STT on the slice, trajectory rotated back by delta (needs equivariant dynamics, as
+    # here). False: STT at the full deviation to_deviation(theta), still sampled in the chart;
+    # for force models that break the symmetry (SRP, third body). Folder + _noequiv; only
+    # matters with the symmetry chart.
+    USE_FLOW_EQUIVARIANCE = True
     # Chart-free run (folder + _valley; see the docstring): exact likelihood, walkers in valley-map
     # coordinates; USE_SYMMETRY_CHART and STT_ORDER then only set the diagnostics
     USE_VALLEY_MAP = False
@@ -388,8 +399,9 @@ if __name__ == "__main__":
     )
     # Folder name: case<CASE>_bennu_popper(_uniform)_YYMMDDHHMMSS, e.g.
     # results/case2a_bennu_popper_261122133644 (+ _circular without the release error,
-    # + _stt<order> with STT_ORDER > 1, + _plain without the symmetry chart, + _ud with the
-    # U-D batch; USE_VALLEY_MAP: + _valley instead of _stt<order> / _plain)
+    # + _stt<order> with STT_ORDER > 1, + _plain without the symmetry chart, + _noequiv with
+    # USE_FLOW_EQUIVARIANCE = False, + _ud with the U-D batch; USE_VALLEY_MAP: + _valley
+    # instead of _stt<order> / _plain / _noequiv)
     fig_dir = MCMCPlots.set_figure_dir(
         HERE
         / "results"
@@ -400,7 +412,8 @@ if __name__ == "__main__":
             + datetime.now().strftime("%y%m%d%H%M%S")
             + ("" if DELIVERY else "_circular")
             + ("_valley" if USE_VALLEY_MAP else
-               (f"_stt{STT_ORDER}" if STT_ORDER > 1 else "") + ("" if USE_SYMMETRY_CHART else "_plain"))
+               (f"_stt{STT_ORDER}" if STT_ORDER > 1 else "") + ("" if USE_SYMMETRY_CHART else "_plain")
+               + ("" if USE_FLOW_EQUIVARIANCE or not USE_SYMMETRY_CHART else "_noequiv"))
             + ("_ud" if BATCH_SOLVER == "ud" else "")
             + ("_loose" if PRIOR_SET == "loose" else "")
         )
@@ -722,14 +735,19 @@ if __name__ == "__main__":
         f"[Chart] {'none (valley map, exact likelihood)' if USE_VALLEY_MAP else 'symmetry chart' if USE_SYMMETRY_CHART else 'identity (plain STT)'}; "
         f"distance of r0 from the spin axis rho_ref = {sym.rho_ref:.4f} km"
     )
+    if not USE_FLOW_EQUIVARIANCE and USE_SYMMETRY_CHART and not USE_VALLEY_MAP:
+        print("[Chart] surrogate at the full deviation to_deviation(theta) (no flow equivariance)")
 
     def stt_trajectory(dx):
         """r, v (N, 6) of the deviation dx about ref1 (STT)."""
         return prop2.propagate_deviation(sol_ref, stts_ref6, dx)[1]
 
     def residuals_normalized(theta):
-        """Doppler residuals of chart coordinates theta: STT on the slice, rotated back."""
-        x6 = chart.rotate(stt_trajectory(chart.slice_deviation(theta)), chart.angle(theta))
+        """
+        Doppler residuals of chart coordinates theta: STT on the slice, rotated back
+        (USE_FLOW_EQUIVARIANCE = False: STT at the full deviation dx = to_deviation(theta)).
+        """
+        x6 = chart.trajectory(theta, stt_trajectory, equivariant=USE_FLOW_EQUIVARIANCE)
         return isl_residuals(x6, orex_state, y_obs, sigma, obs_weights)
 
     _exact_failed = {}  # failed exact solves (--valley): count, residual width
@@ -861,6 +879,8 @@ if __name__ == "__main__":
         model.save_chain(
             fig_dir / "chain.npz",
             **(dict(use_valley_map=np.array(True), likelihood=np.array("exact")) if USE_VALLEY_MAP else {}),
+            **({} if USE_FLOW_EQUIVARIANCE or not USE_SYMMETRY_CHART or USE_VALLEY_MAP
+               else dict(flow_equivariance=np.array(False))),
             x0_ref1=x0_ref1,
             cov1=cov1,
             x0_true=x0_true,
