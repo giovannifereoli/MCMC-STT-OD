@@ -7,14 +7,17 @@ per epoch of `tau`, with sigmas (sigma_a, sigma_b) and per-row visibility weight
 a function of the relative state x[:, :rel_dim] - sc_state[:, :rel_dim] that returns
 (a, b, da/drel, db/drel).
 
-gn_with_stm(...) iterates on the reference x0 (Gauss-Newton with step halving: no damping term,
-no scaling). Each iteration propagates x0 with its STMs, maps the whitened measurement rows to
-the epoch (H_k Phi(t_k, t0)) and solves the linearized MAP problem for the step d,
+gn_with_stm(...) is the iterated batch of the MONTE filter (MONTE docs, Algorithms > Monte
+Filter: "Iteration", "SRI Filter Algorithms"; as rcvo_batch_od.m), with step halving. The nominal
+starts at the a priori x0 and the a priori stays fixed (MONTE's constrained nominals). Each pass
+integrates the nominal with its STMs, maps the whitened measurement rows to the epoch
+(H_k Phi(t_k, t0)) and solves the linearized MAP problem for the correction d,
 
     min ||r - J d||^2 + ||R0 (d - d0)||^2,   R0 = diag(1 / prior sigma),  d0 = prior mean - delta,
 
-(delta = sum of the previous steps: the prior stays anchored to the initial reference) with one
-of two square-root solvers (Bierman 1977; Tapley, Schutz & Born 2004, ch. 5):
+(delta = nominal - x0: the a priori data equation about the current nominal, so the prior is
+counted once) with one of two square-root solvers (Bierman 1977; Tapley, Schutz & Born 2004,
+ch. 5):
 
 - solver="srif" (default): batch SRIF. The a priori information array [R0 | R0 d0] is updated
   epoch by epoch with Householder triangularizations of [R z; J_k r_k]; then R d = z by back
@@ -23,29 +26,29 @@ of two square-root solvers (Bierman 1977; Tapley, Schutz & Born 2004, ch. 5):
   update of P = U D U^T from P0 = diag(prior sigma^2). The measurements are mapped to the epoch,
   so there is no time update.
 
-Both work on the raw parameters. Neither forms the normal matrix, and by default neither
-truncates small singular values, so directions whose prior sigmas are many decades apart (0.1 km for r0, 1e-17 for C21)
-are all kept without column scaling. The covariance is the one of the last linearization.
+Both work on the raw parameters. Neither forms the normal matrix or truncates small singular
+values, so directions whose prior sigmas are many decades apart (0.1 km for r0, 1e-17 for C21)
+are all kept without column scaling. The iteration stops when every correction is below tol
+(default 1e-3) of its sigma (MONTE: "the deltas no longer change"); a last pass about the final
+nominal gives the covariance.
 
-rank_cutoff=True (SRIF only) gives the same solution as the batch before the SRIF
-(numpy.linalg.lstsq of the stacked system, LAPACK gelsd): R d = z is solved with the SVD of R
-(the same singular values as the stacked system), dropping those below eps * max(m, n) times the
-largest (m = measurement + prior rows), as the default rcond of lstsq does. In raw units this
-drops the least-informed direction (Bennu particle arc of 2019-03-01: singular values from 3e2 to
-3e16), so the solution is the minimum-norm one, not the full MAP. The covariance is R^-1 R^-T in
-both cases.
-rank_cutoff=<float> multiplies that default cutoff (True = 1.0, False = no cutoff).
-
-The step is x0 += d when that lowers the exact MAP cost, else d/2, d/4, ... (Hartley 1961): the
-direction is always the SRIF one. halving=False takes the full step every time (the iterated
-batch before the SRIF). Optionally (make_chart, default off) the step is solved for in
-curvilinear chart coordinates theta, x0 += to_deviation(theta); only the legacy
-extra/case3_bennu_popper_hierSH_radar.py uses it (1 % SH prior: from ref1, Cartesian steps
-diverge or crawl). The paper cases take Cartesian steps.
+The one departure from MONTE: the new nominal is nominal + d when that lowers the exact MAP cost,
+else nominal + d/2, d/4, ... (step halving, Hartley 1961; the direction is always the SRIF one).
+halving=False is the plain MONTE iteration (full corrections). In the paper cases the plain
+iteration does not converge from the a priori (Case 1 converges, to the other minimum; Cases 2
+and 3 diverge, see the README, Stage-1 batch). MONTE's data editing is not done (simulated
+Gaussian data). The legacy options make_chart (step in symmetry-chart coordinates) and
+rank_cutoff (lstsq singular-value cutoff) are in extra/BatchLSQ_legacy.py.
 
 gn_with_vce(...) is the same batch with hierarchical prior scales (Hierarchical.py): the SRIF is
 rerun with the prior sd of a block of parameters re-estimated by variance component estimation
 until it stops changing (paper Case 3: the degree-2 SH coefficients).
+
+Each gn_with_stm call leaves its passes in BatchLSQ.history (residuals, MAP cost, correction,
+halvings and trial costs at every nominal; read only, the iterations are the same with or without
+it) and BatchLSQ.converged, and residuals(x0) gives the whitened residuals of any nominal (e.g.
+the pre-fit residuals of the a priori on the full arc): MCMCPlots.plot_batch_convergence and
+MCMCPlots.plot_batch_prefit draw them.
 """
 
 import numpy as np
@@ -243,6 +246,13 @@ class BatchLSQ:
         Sigma of each row.
     epoch_rows : list of ndarray
         Row pairs of the epochs with a nonzero weight (the SRIF row blocks).
+    n_used : int
+        Number of rows with a nonzero weight (the measurements used).
+    history : list of dict
+        Passes of the last gn_with_stm call (empty before the first), one entry per nominal:
+        see gn_with_stm.
+    converged : bool
+        Whether the last gn_with_stm call met its stop rule (False before the first).
     """
 
     def __init__(
@@ -274,6 +284,9 @@ class BatchLSQ:
         # SRIF row blocks: the two rows of each epoch with a nonzero weight
         w2 = np.asarray(obs_weights, dtype=float).reshape(-1, 2)
         self.epoch_rows = [np.array([2 * k, 2 * k + 1]) for k in np.flatnonzero(np.any(w2 != 0.0, axis=1))]
+        self.n_used = int(np.count_nonzero(w2))
+        self.history = []
+        self.converged = False
 
     # ------------------------------------------------------------------ model pieces
 
@@ -380,6 +393,32 @@ class BatchLSQ:
         y0, y1, dy0, dy1 = self._model(x)
         return self._residuals(y0, y1), self._jacobian(dy0, dy1, Phi, update_idx)
 
+    def residuals(self, x0, rtol=1e-12, atol=1e-12, method="LSODA"):
+        """
+        Whitened residuals of a reference, e.g. the pre-fit residuals of the a priori.
+
+        Parameters
+        ----------
+        x0 : array_like, shape (n,)
+            Reference state at t0.
+        rtol, atol : float, optional
+            Integration tolerances, passed to the propagator.
+        method : str, optional
+            Integration method, passed to the propagator.
+
+        Returns
+        -------
+        ndarray, shape (2N,)
+            (y_obs - y) / sigma * obs_weights of the propagated x0 (as in gn_with_stm).
+
+        Raises
+        ------
+        RuntimeError
+            If the propagation fails.
+        """
+        r, _ = self._linearize(np.asarray(x0, dtype=float), np.arange(np.size(x0)), dict(rtol=rtol, atol=atol, method=method))
+        return r
+
     # ------------------------------------------------------------------ Gauss-Newton
 
     def gn_with_stm(
@@ -387,86 +426,102 @@ class BatchLSQ:
         x0_ref,
         priors=None,
         update_idx=None,
-        max_iter=10,
-        tol=1e-12,
+        max_iter=20,
+        tol=1e-3,
         rtol=1e-12,
         atol=1e-12,
         method="LSODA",
         verbose=True,
         solver="srif",
-        make_chart=None,
-        max_halvings=20,
-        rank_cutoff=False,
         halving=True,
+        max_halvings=20,
     ):
         """
-        Iterated batch (Gauss-Newton with step halving) about a propagated reference.
+        Iterated batch SRIF as the MONTE filter iteration, with step halving.
 
-        Each iteration:
+        The nominal starts at x0_ref and the a priori stays fixed: the priors are deltas about
+        the initial x0_ref, and each pass gets the a priori data equation about the current
+        nominal (MONTE's constrained nominals), so the prior is counted once. Each iteration:
 
-        1. whitened residuals r and Jacobian J at t0 of the current x0_ref (STM chain rule);
-        2. linearized MAP step d: srif_solve (solver="srif") or ud_solve (solver="ud");
-        3. stop when the step norm is below tol (the step is applied);
-        4. x0_ref += embed(d), the step halved until the exact MAP cost decreases (the trial
-           reference is propagated, and its r and J are those of the next iteration); at most
-           max_halvings halvings, then stop.
+        1. integrate the nominal with its STMs: whitened pre-fit residuals r and partials J at
+           t0 (H_k Phi(t_k, t0));
+        2. one pass of the a priori data equation R0 (d - d0), d0 = prior mean - (nominal -
+           x0_ref), and the measurements, with srif_solve (solver="srif") or ud_solve
+           (solver="ud"): correction d, covariance P;
+        3. converged when max_i |d_i| / sqrt(P_ii) < tol: d is applied and the loop ends;
+        4. new nominal = nominal + d (MONTE's full correction). halving=True: d, d/2, d/4, ...,
+           the first that lowers the exact MAP cost (the trial nominal is integrated, and its
+           r and J are those of the next pass); no decrease after max_halvings halvings: stop,
+           not converged. halving=False: always d (the plain MONTE iteration); an integration
+           that fails stops it, not converged.
+
+        A last pass about the final nominal gives the covariance (MONTE: covariance and post-fit
+        residuals of the converged nominal); its correction is not applied. MONTE's data editing
+        is not done.
+
+        Every nominal is recorded in self.history (reset at each call), a dict per pass: ``it``
+        (pass, 1 = the initial x0_ref), ``r`` (whitened pre-fit residuals), ``chi2`` (r @ r),
+        ``n_used`` (rows used: chi2 / n_used per measurement), ``cost`` (MAP cost), ``chi2_post``
+        (predicted post-fit chi2, ||r - J d||^2), ``step`` (the correction d, update_idx
+        entries), ``dsig`` (max |d_i| / sigma_i), ``halvings`` (of the correction taken),
+        ``trial_costs`` (MAP cost of each trial nominal, the last one taken; inf: integration
+        failed) and ``status``: "step" (taken), "converged" (below tol, taken), "no_decrease"
+        or "diverged" (not taken, stop), "final" (the last pass after convergence) or
+        "max_iter" (the last pass after max_iter corrections). Recording only reads the
+        iterates: the iterations and the results do not depend on it.
 
         Parameters
         ----------
         x0_ref : array_like, shape (n,)
-            Initial reference state (the priors are anchored to it).
+            Initial nominal (the priors are anchored to it).
         priors : list of scipy.stats.norm, length n_upd, or None, optional
             Priors of the solve-for deltas about the initial x0_ref (only their mean and sd are
             used). None: flat (SRIF only).
         update_idx : array_like of int, optional
             Indices of the solve-for parameters (default: all n).
         max_iter : int, optional
-            Maximum number of Gauss-Newton iterations.
+            Maximum number of corrections.
         tol : float, optional
-            Stop when the norm of the step d (raw units) is below tol.
+            Converged when every correction is below tol of its sigma (MONTE: the deltas no
+            longer change).
         rtol, atol : float, optional
             Integration tolerances, passed to the propagator.
         method : str, optional
             Integration method, passed to the propagator.
         verbose : bool, optional
-            Print the MAP cost and step of each iteration.
+            Print each pass (pre-fit and predicted post-fit chi2 per measurement, largest
+            correction in sigmas, MAP cost) and the halvings.
         solver : {"srif", "ud"}, optional
             Square-root information filter (Householder) or Bierman U-D updates (needs a finite
             prior sd on every solve-for parameter).
-        make_chart : callable or None, optional
-            None (default): Cartesian steps (all paper cases). ``make_chart(x) -> chart`` about
-            x (SymmetryChart: jacobian_at_ref(), to_deviation(theta); only
-            extra/case3_bennu_popper_hierSH_radar.py): the step is solved for in the chart
-            coordinates theta (J -> J dx/dtheta, prior linearized the same way) and applied as
-            x0_ref += to_deviation(theta); the covariance is mapped back to x. Needs all
-            parameters solved for.
-        max_halvings : int, optional
-            Maximum number of halvings of one step.
-        rank_cutoff : bool or float, optional
-            True: solve R d = z with the default singular-value cutoff of numpy.linalg.lstsq
-            (eps * max(m, n), m = 2N measurement rows + finite prior rows), as the batch before
-            the SRIF did (SRIF only); a float: that many times this default cutoff (True = 1.0);
-            False: no cutoff.
         halving : bool, optional
-            False: always take the full step (no MAP-cost check), as the batch before the SRIF
-            did.
+            Halve the correction until the exact MAP cost decreases (default); False: the plain
+            MONTE iteration (full corrections).
+        max_halvings : int, optional
+            Maximum number of halvings of one correction.
 
         Returns
         -------
         x0_ref1 : ndarray, shape (n,)
-            Final reference (the MAP estimate).
+            Final nominal (the MAP estimate when converged).
         delta_hat1 : ndarray, shape (n,)
-            Sum of the steps, x0_ref1 - x0_ref.
+            Sum of the corrections, x0_ref1 - x0_ref.
         cov1 : ndarray, shape (n, n)
-            Covariance of the last linearization; inf outside update_idx.
+            Covariance of the last pass, about x0_ref1; inf outside update_idx.
+
+        Attributes
+        ----------
+        converged : bool
+            Set by the call: the stop rule was met.
+        history : list of dict
+            Set by the call (see above).
 
         Raises
         ------
         ValueError
-            On an unknown solver, make_chart with a partial update_idx, solver "ud" with a flat
-            prior, or rank_cutoff with solver "ud".
+            On an unknown solver or solver "ud" with a flat prior.
         RuntimeError
-            If the propagation of a reference fails.
+            If the integration of the initial nominal fails.
         """
         if solver not in ("srif", "ud"):
             raise ValueError(f"solver = {solver!r}: 'srif' or 'ud'")
@@ -475,19 +530,10 @@ class BatchLSQ:
         if update_idx is None:
             update_idx = np.arange(n)
         update_idx = np.asarray(update_idx, dtype=int)
-        if make_chart is not None and not np.array_equal(update_idx, np.arange(n)):
-            raise ValueError("make_chart needs update_idx = all parameters")
         prior_mean, prior_sig = _prior_moments(priors, len(update_idx))
         finite = np.isfinite(prior_sig)
         if solver == "ud" and not np.all(finite):
             raise ValueError("solver = 'ud' needs a finite prior sigma on every solve-for parameter")
-        if rank_cutoff and solver != "srif":
-            raise ValueError("rank_cutoff needs solver = 'srif'")
-        # default rcond of numpy.linalg.lstsq on the stacked [J; prior rows] system (times rank_cutoff
-        # when it is a float)
-        rcond = np.finfo(float).eps * max(2 * len(self.tau) + int(finite.sum()), len(update_idx)) if rank_cutoff else None
-        if rcond is not None and rank_cutoff is not True:
-            rcond = float(rank_cutoff) * rcond
         R0 = np.diag(np.where(finite, 1.0 / prior_sig, 0.0))
         prop_kw = dict(rtol=rtol, atol=atol, method=method)
         tag = solver.upper()
@@ -501,65 +547,97 @@ class BatchLSQ:
             d0 = prior_mean - delta[update_idx]
             return r @ r + np.sum((d0[finite] / prior_sig[finite]) ** 2)
 
-        delta_total = np.zeros(n)
-        cov_upd = np.diag(prior_sig**2)
-        r, J = self._linearize(x0_ref, update_idx, prop_kw)
-        cost = map_cost(r, delta_total)
-        for it in range(1, max_iter + 1):
-            d0 = np.where(finite, prior_mean - delta_total[update_idx], 0.0)
-            if make_chart is None:
-                if solver == "srif":
-                    d_upd, cov_upd = srif_solve(R0, R0 @ d0, J, r, self.epoch_rows, rcond=rcond)
-                else:
-                    d_upd, cov_upd = ud_solve(prior_sig**2, d0, J, r)
-                step = lambda a, d_upd=d_upd: a * d_upd
-            else:
-                # chart about x0_ref: x = x0_ref + to_deviation(theta), dx/dtheta = Jc at theta = 0
-                chart = make_chart(x0_ref)
-                Jc = chart.jacobian_at_ref()
-                Jc_inv = np.linalg.inv(Jc)
-                if solver == "srif":
-                    th, cov_th = srif_solve(R0 @ Jc, R0 @ d0, J @ Jc, r, self.epoch_rows, rcond=rcond)
-                else:
-                    th, cov_th = ud_solve(Jc_inv @ np.diag(prior_sig**2) @ Jc_inv.T, Jc_inv @ d0, J @ Jc, r)
-                d_upd = chart.to_deviation(th)
-                cov_upd = Jc @ cov_th @ Jc.T
-                step = lambda a, chart=chart, th=th: chart.to_deviation(a * th)
+        def one_pass(r, J, delta):
+            """Correction d and covariance P about the nominal x0_ref + delta."""
+            d0 = np.where(finite, prior_mean - delta[update_idx], 0.0)
+            if solver == "srif":
+                return srif_solve(R0, R0 @ d0, J, r, self.epoch_rows)
+            return ud_solve(prior_sig**2, d0, J, r)
 
+        def record(it, r, J, cost, d, P, status):
+            rec = dict(
+                it=it,
+                r=r.copy(),
+                chi2=float(r @ r),
+                n_used=self.n_used,
+                cost=float(cost),
+                chi2_post=float(np.sum((r - J @ d) ** 2)),
+                step=np.array(d, dtype=float),
+                dsig=float(np.max(np.abs(d) / np.sqrt(np.diag(P)))),
+                halvings=0,
+                trial_costs=[],
+                status=status,
+            )
+            self.history.append(rec)
             if verbose:
                 print(
-                    f"\n[{tag} it {it:02d}] rms(norm res)={np.sqrt(np.mean(r**2)):.3e}  "
-                    f"MAP cost={cost:.6e}  step_norm={np.linalg.norm(d_upd):.3e}"
+                    f"[{tag} {'last' if status in ('final', 'max_iter') else f'it {it:02d}'}] pre-fit chi2/N "
+                    f"{rec['chi2'] / self.n_used:.4e} | predicted post-fit {rec['chi2_post'] / self.n_used:.4e} | "
+                    f"max|corr|/sigma {rec['dsig']:.2e} | MAP cost {cost:.6e}"
                 )
-            if np.linalg.norm(d_upd) < tol:
+            return rec
+
+        self.history = []
+        self.converged = False
+        delta_total = np.zeros(n)
+        r, J = self._linearize(x0_ref, update_idx, prop_kw)
+        cost = map_cost(r, delta_total)
+        status = "max_iter"
+        for it in range(1, max_iter + 1):
+            d_upd, cov_upd = one_pass(r, J, delta_total)
+            rec = record(it, r, J, cost, d_upd, cov_upd, "step")
+            if rec["dsig"] < tol:
+                rec["status"] = status = "converged"
+                self.converged = True
                 x0_ref = x0_ref + embed(d_upd)
                 delta_total = delta_total + embed(d_upd)
+                r, J = self._linearize(x0_ref, update_idx, prop_kw)
+                cost = map_cost(r, delta_total)
                 break
 
-            # step halving: the full step, or the first of its halves that lowers the MAP cost
-            # (halving=False: the full step)
+            # correction: the full one, or (halving) the first of its halves that lowers the
+            # exact MAP cost
             for h in range(max_halvings + 1 if halving else 1):
-                d_try = embed(step(0.5**h))
+                d_try = embed(0.5**h * d_upd)
                 try:
                     r_try, J_try = self._linearize(x0_ref + d_try, update_idx, prop_kw)
                     cost_try = map_cost(r_try, delta_total + d_try)
                 except RuntimeError:
-                    if not halving:
-                        raise
-                    cost_try = np.inf
+                    r_try, cost_try = None, np.inf
+                rec["trial_costs"].append(float(cost_try))
                 if cost_try < cost or not halving:
                     break
             else:
+                rec["status"] = status = "no_decrease"
+                rec["halvings"] = max_halvings
                 if verbose:
-                    print(f"[{tag}] no MAP-cost decrease along the step (halved {max_halvings} times): stop")
+                    print(f"[{tag}] no MAP-cost decrease along the correction (halved {max_halvings} times): stop")
+                break
+            rec["halvings"] = h
+            if r_try is None:
+                rec["status"] = status = "diverged"
+                if verbose:
+                    print(f"[{tag}] the integration of the new nominal failed: stop")
                 break
             if verbose and h > 0:
-                print(f"[{tag} it {it:02d}] step halved {h} time(s): MAP cost={cost_try:.6e}")
+                print(f"[{tag} it {it:02d}] correction halved {h} time(s): MAP cost {cost_try:.6e}")
             x0_ref, delta_total = x0_ref + d_try, delta_total + d_try
             r, J, cost = r_try, J_try, cost_try
 
+        # last pass about the final nominal (after a stop without a correction, the nominal and
+        # its pass are those of the last record)
+        if status in ("converged", "max_iter"):
+            d_upd, cov_upd = one_pass(r, J, delta_total)
+            record(len(self.history) + 1, r, J, cost, d_upd, cov_upd, "final" if self.converged else "max_iter")
+        if verbose:
+            print(
+                f"[{tag}] {'converged' if self.converged else f'NOT converged ({status})'} after "
+                f"{sum(rec['status'] in ('step', 'converged') for rec in self.history)} correction(s): MAP cost "
+                f"{cost:.6f}, chi2/N {r @ r / self.n_used:.4f}"
+            )
         # Post-fit residuals are plotted by the scenario scripts (MCMCPlots.plot_mcmc_residuals),
-        # batch and MCMC MAP together, so no batch-only figure is produced here.
+        # batch and MCMC MAP together; the iterations (self.history) by
+        # MCMCPlots.plot_batch_convergence.
         return x0_ref, delta_total, _embed_cov(cov_upd, update_idx, n)
 
     # ------------------------------------------------------------------ variance components

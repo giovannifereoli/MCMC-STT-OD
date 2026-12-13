@@ -31,10 +31,12 @@ What each stage gets from this module:
   function theorem on the SRIF normal equations) and Sigma_s, the inverse Hessian of the
   linear-Gaussian evidence of s.
 - Parametrization (Stage 2): per parameter, centred (q = x_j - x_lin,j) or non-centred
-  (w = (x_j - m_j) / sigma_g) sampling coordinates, chosen from the same SRIF
-  (VCEResult.centring): centred where the data carry more information than the prior
-  (posterior sd < sigma* / sqrt 2), non-centred where the prior dominates, which removes Neal's
-  funnel between x_j and sigma_g there (Papaspiliopoulos, Roberts & Skold 2007).
+  (w = (x_j - m_j) / sigma_g) sampling coordinates, set by the caller (HierCoordinates
+  ``centred``). VCEResult.centring offers the textbook rule from the same SRIF: centred where
+  the data carry more information than the prior (posterior sd < sigma* / sqrt 2), non-centred
+  where the prior dominates, which removes Neal's funnel between x_j and sigma_g there
+  (Papaspiliopoulos, Roberts & Skold 2007). Paper Case 3 samples all centred, which mixed
+  fastest there with emcee (see VCEResult.centring).
 - MCMC: HierCoordinates maps the sampled u = [chart state, block coordinates, s] to the
   deviations about x_lin and gives the log-prior of u; HierCoordinates.prior_residuals gives
   the same log-prior as |r|^2 / 2 (least-squares form, for valley profiles and MAP searches);
@@ -373,6 +375,15 @@ class VCEResult:
         ndarray of bool, shape (n_h,)
             True: centred coordinate (data-dominated); False: non-centred (prior-dominated).
             The ``centred`` argument of HierCoordinates.
+
+        Notes
+        -----
+        The rule is the textbook one (Papaspiliopoulos, Roberts & Skold 2007), derived for
+        samplers that update one parameter at a time. With an ensemble sampler (emcee) it need
+        not be the fastest: in paper Case 3 all centred mixed 3 times faster than this rule's
+        mix and 6 times faster than all non-centred (tau_max 2763, 8422, 15731 steps), with the
+        same posterior, because the data tie the block to the other parameters linearly in the
+        centred coordinates and the scale was well determined (sd of ln sigma 0.42).
         """
         p = self.prior
         return np.sqrt(np.diag(self.P)[p.idx]) < threshold * p.sd(self.s)
@@ -977,7 +988,7 @@ class LinearGaussianHyper:
         if G == 1:
             return axes, self.log_hyperposterior(axes[0][:, None])
         lp = np.empty((n,) * G)
-        rest = np.meshgrid(*axes[1:], indexing="ij")
+        rest = list(np.meshgrid(*axes[1:], indexing="ij"))  # NumPy 2 returns a tuple
         for i, a0 in enumerate(axes[0]):
             S = np.stack([np.full(rest[0].shape, a0)] + rest, axis=-1)
             lp[i] = self.log_hyperposterior(S)

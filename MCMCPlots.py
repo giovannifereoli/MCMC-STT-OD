@@ -14,7 +14,7 @@ Journal figures (Okabe-Ito colors, LaTeX text, printed size, one vector PDF each
 Sections:
     FIGURE STYLE           style, colors, configure(), auto_param_scales()
     FIGURE OUTPUT          set_figure_dir(), save_figure(), write_output()
-    SCENE / MEASUREMENTS   scene, observation geometry, post-fit residuals
+    SCENE / MEASUREMENTS   scene, observation geometry, post-fit residuals, batch convergence
     MCMC DIAGNOSTICS       traces, autocorrelation, corner (+ prior, + RTN frame:
                            rtn_corner_map), all-in-one plot_mcmc_diagnostics
     GMM PROPAGATION        figures of GMM.GMM.propagate_stm results
@@ -1369,6 +1369,234 @@ def plot_postfit_residuals(
     return save_figure(fig, name)
 
 
+def _rms_num(v):
+    """RMS for a panel title: 3 significant digits, a\\times10^{k} from 10^4 on (math mode)."""
+    if v >= 1e4:
+        mant, ex = f"{v:.2e}".split("e")
+        return rf"${mant}\times10^{{{int(ex)}}}$"
+    return f"${v:.3g}$" if v < 1e3 else f"${v:.0f}$"
+
+
+def plot_batch_prefit(tau_obs, prefit, vis_mask, components=None, prefit_scale="linear", name="fig_batch_prefit"):
+    r"""
+    Pre-fit residuals of the a priori on the full arc, the start of the Stage-1 batch.
+
+    One panel per measurement component: normalized residuals (open vermillion circles, as the
+    batch in plot_postfit_residuals) at the epochs used, occulted epochs shaded, their RMS above
+    the panel (right). Single column, the size of plot_postfit_residuals.
+
+    Parameters
+    ----------
+    tau_obs : array_like, shape (N,)
+        All measurement epochs [s] (plotted in hours).
+    prefit : array_like, shape (N * n_comp,)
+        Normalized pre-fit residuals (BatchLSQ.residuals of the a priori), stacked per epoch,
+        component names in RESID_LABELS.
+    vis_mask : array_like of bool, shape (N,)
+        Epochs plotted (used measurements).
+    components : list of int, optional
+        Panels shown (indices into RESID_LABELS; default all).
+    prefit_scale : {"linear", "symlog"}, optional
+        y scale; symlog is linear within +-1 sigma.
+    name : str
+        File name of the PDF.
+
+    Returns
+    -------
+    Path
+        The saved PDF.
+    """
+    t = np.asarray(tau_obs, dtype=float) / 3600.0
+    vis = np.asarray(vis_mask, dtype=bool)
+    n_comp = len(RESID_LABELS)
+    comps = list(range(n_comp)) if components is None else list(components)
+    pre = np.asarray(prefit, dtype=float).reshape(-1, n_comp)[:, comps]
+    n_pre = len(comps)
+    # same size, labels and markers as plot_postfit_residuals, so the two read side by side
+    fig, axes = plt.subplots(n_pre, 1, figsize=(COL_W, 0.75 + 1.075 * n_pre), layout="constrained", squeeze=False, sharex=True)
+    axes = axes[:, 0]
+    t_pad = 0.02 * (t[-1] - t[0])
+    lim = 1.15 * float(np.max(np.abs(pre[vis])))
+    for k, (ax, c) in enumerate(zip(axes, comps)):
+        ax.set_xlim(t[0] - t_pad, t[-1] + t_pad)
+        if prefit_scale == "symlog":
+            ax.set_yscale("symlog", linthresh=1.0, linscale=0.4)
+        ax.set_ylim(-lim, lim)
+        ax.axhline(0.0, color="0.45", lw=0.6, zorder=1)
+        shade_occulted(ax, t, vis, text="Occulted" if k == 0 else None)
+        ax.plot(t[vis], pre[vis, k], ls="none", marker="o", ms=4.2, mfc="none", mec=C_BATCH, mew=0.8, zorder=3)
+        ax.yaxis.grid(False)
+        ax.set_ylabel(rf"{RESID_LABELS[c]} Residual [$\sigma$]")
+        ax.set_title(f"RMS: {_rms_num(np.sqrt(np.mean(pre[vis, k] ** 2)))}", loc="right", fontsize=7, color="0.2", pad=2)
+        if k == 0:
+            ax.set_title("Pre-fit Residuals (A Priori)", loc="left", fontsize=7, color="0.2", pad=2)
+    axes[-1].set_xlabel("Time since Epoch [h]")
+    return save_figure(fig, name)
+
+
+def plot_batch_convergence(histories, arc_hours=None, checks=None, tol=None, name="fig_batch_convergence"):
+    r"""
+    Diagnostics of the Stage-1 batch iterations (BatchLSQ.history), and the plain MONTE
+    iteration for comparison.
+
+    (a) RMS of the normalized pre-fit residuals at each nominal (log; dashed: RMS = 1, marked
+    "Noise" on the right). (b) Halvings of the correction taken there (0: full correction). (c)
+    Largest correction in its own sigma, max_i |d_i| / sigma_i, the stop measure (log; dashed:
+    tol, marked "Stop"). In (a)-(c) the iterations of growing arcs follow each other (iteration
+    0 = the a priori), separated by dotted lines, the arc lengths [h] on a top axis. (d) RMS of
+    the plain MONTE iteration (full corrections, full arc, halving=False) from each start in
+    checks, against the RMS of the batch solution (dashed); a cross on the top edge marks a
+    nominal that could not be integrated. The legend of (d) sits below the figure. Single
+    column.
+
+    Parameters
+    ----------
+    histories : list of dict, or list of such lists
+        BatchLSQ.history of the Stage-1 batch, one per arc (in order); the last arc is the
+        full arc.
+    arc_hours : sequence of float, optional
+        Length of each arc [h] (needed with several histories).
+    checks : list of (str, list of dict), optional
+        (label, BatchLSQ.history) of plain MONTE iterations on the full arc. None: no (d).
+    tol : float, optional
+        Stop threshold of the batch (dashed line in (c)).
+    name : str
+        File name of the PDF.
+
+    Returns
+    -------
+    Path
+        The saved PDF.
+
+    Raises
+    ------
+    ValueError
+        With several histories and no arc_hours of the same length.
+    """
+    if len(histories) and isinstance(histories[0], dict):
+        histories = [histories]
+    if len(histories) > 1 and (arc_hours is None or len(arc_hours) != len(histories)):
+        raise ValueError("several histories need arc_hours, one per history")
+    checks = [] if checks is None else list(checks)
+
+    def rms(rec):
+        return np.sqrt(rec["chi2"] / rec["n_used"])
+
+    # batch nominals, arcs one after the other (x = 0: the a priori)
+    r_b, halv, dsig, edges = [], [], [], [0]
+    for hist in histories:
+        for rec in hist:
+            took = rec["status"] in ("step", "converged")  # a correction was taken from here
+            r_b.append(rms(rec))
+            halv.append(rec["halvings"] if took else np.nan)
+            dsig.append(rec["dsig"] if took else np.nan)
+        edges.append(len(r_b))
+    x = np.arange(len(r_b))
+    r_b, halv, dsig = (np.asarray(v, dtype=float) for v in (r_b, halv, dsig))
+    final = histories[-1][-1]
+
+    heights = [1.0, 0.5, 0.8] + ([1.0] if checks else [])
+    fig, axes = plt.subplots(
+        len(heights), 1, figsize=(COL_W, 0.4 + 1.25 * sum(heights) + (0.35 if checks else 0.0)),
+        layout="constrained", gridspec_kw=dict(height_ratios=heights),
+    )
+    ax_r, ax_h, ax_d = axes[:3]
+    for ax in (ax_h, ax_d):
+        ax.sharex(ax_r)
+    line = dict(color=C_BATCH, lw=0.8, marker="o", ms=2.4, zorder=3)
+    # names of the dashed reference lines, in the right margin (never on the data)
+    note = dict(xytext=(2, 0), textcoords="offset points", ha="left", va="center", fontsize=6.5, color="0.35",
+                annotation_clip=False)
+
+    # (a) pre-fit RMS
+    for a, b in zip(edges[:-1], edges[1:]):
+        ax_r.plot(x[a:b], r_b[a:b], **line)
+    ax_r.axhline(1.0, color="0.45", lw=0.7, ls="--", zorder=1)
+    ax_r.annotate("Noise", xy=(1.0, 1.0), xycoords=ax_r.get_yaxis_transform(), **note)
+    ax_r.set_yscale("log")
+    ax_r.set_ylabel(r"Pre-fit RMS [$\sigma$]")
+    ax_r.tick_params(labelbottom=False)
+
+    # (b) halvings
+    ok = np.isfinite(halv)
+    ax_h.bar(x[ok], halv[ok], width=0.75 if len(x) > 30 else 0.35, color=C_BATCH, zorder=2)
+    ax_h.set_ylim(0, max(1.0, np.nanmax(halv) if ok.any() else 1.0) * 1.15)
+    ax_h.yaxis.set_major_locator(MaxNLocator(integer=True, nbins=4))
+    ax_h.set_ylabel("Halvings")
+    ax_h.tick_params(labelbottom=False)
+
+    # (c) largest correction in sigmas
+    for a, b in zip(edges[:-1], edges[1:]):
+        sel = slice(a, b)
+        ax_d.plot(x[sel], dsig[sel], **line)
+    if tol is not None:
+        ax_d.axhline(tol, color="0.45", lw=0.7, ls="--", zorder=1)
+        ax_d.annotate("Stop", xy=(1.0, tol), xycoords=ax_d.get_yaxis_transform(), **note)
+    ax_d.set_yscale("log")
+    ax_d.set_ylabel(r"Max $|\Delta_i| / \sigma_i$")
+    ax_d.set_xlabel("Iteration")
+    ax_d.set_xlim(-0.03 * x[-1] - 0.6, x[-1] + 0.03 * x[-1] + 0.6)
+    ax_d.xaxis.set_major_locator(MaxNLocator(integer=True))
+    for ax in (ax_r, ax_h, ax_d):
+        for e in edges[1:-1]:
+            ax.axvline(e - 0.5, color="0.55", lw=0.6, ls=":", zorder=1)
+    for ax in (ax_r, ax_d):
+        ax.yaxis.set_minor_formatter(mticker.NullFormatter())
+    if len(histories) > 1:
+        top = ax_r.secondary_xaxis("top")
+        top.set_xticks([0.5 * (a + b - 1) for a, b in zip(edges[:-1], edges[1:])])
+        top.set_xticklabels([f"{h:g}" for h in arc_hours], fontsize=6.5, color="0.3")
+        top.tick_params(length=0, pad=1.5)
+        top.spines["top"].set_visible(False)
+        title = "Step Halving, Growing Arcs"
+        ax_r.set_title("Arc [h]", loc="right", fontsize=7, color="0.2", pad=12)
+    else:
+        title = "Step Halving"
+    ax_r.set_title(title, loc="left", fontsize=7, color="0.2", pad=12 if len(histories) > 1 else 2)
+
+    # (d) plain MONTE iteration on the full arc
+    if checks:
+        ax_m = axes[3]
+        styles = [dict(color=C_MC, ls="-"), dict(color=C_TRUTH, ls="--"), dict(color=C_POST, ls="-.")]
+        all_r = [rms(final)] + [rms(r) for _, h in checks for r in h]
+        top_y = max(all_r) * 8.0
+        x_max = 1
+        handles = []
+        for (label, hist), st in zip(checks, styles):
+            rr = np.array([rms(r) for r in hist])
+            xs = np.arange(len(rr))
+            x_max = max(x_max, len(rr) - 1)
+            ax_m.plot(xs, rr, lw=0.8, marker="o", ms=2.4, zorder=3, **st)
+            end = hist[-1]["status"]
+            if end == "diverged":  # the next nominal could not be integrated
+                ax_m.plot([len(rr)], [top_y], ls="none", marker="x", ms=4, mew=0.9, color=st["color"], zorder=4, clip_on=False)
+                x_max = len(rr)
+                tail = "diverged"
+            elif end == "final":
+                tail = f"converged, MAP cost {hist[-1]['cost']:.2f}"
+            else:
+                tail = "not converged"
+            handles.append(Line2D([], [], lw=0.8, marker="o", ms=2.4, label=f"Plain MONTE {label.lower()} ({tail})", **st))
+        ax_m.axhline(rms(final), color=C_BATCH, lw=0.8, ls=(0, (4, 2)), zorder=2)
+        handles.append(Line2D(
+            [], [], color=C_BATCH, lw=0.8, ls=(0, (4, 2)),
+            label="Batch above, " + ("halving and arcs" if len(histories) > 1 else "halving") + f" (converged, MAP cost {final['cost']:.2f})",
+        ))
+        ax_m.set_yscale("log")
+        ax_m.set_ylim(min(all_r) / 3.0, top_y)
+        ax_m.set_xlim(-0.6, x_max + 0.6)
+        ax_m.xaxis.set_major_locator(MaxNLocator(integer=True))
+        ax_m.yaxis.set_minor_formatter(mticker.NullFormatter())
+        ax_m.set_ylabel(r"Pre-fit RMS [$\sigma$]")
+        ax_m.set_xlabel("Iteration")
+        ax_m.set_title(
+            "No Halving" + (", No Arcs" if len(histories) > 1 else "") + ": Full Corrections on the Full Arc",
+            loc="left", fontsize=7, color="0.2", pad=2,
+        )
+        fig.legend(handles=handles, loc="outside lower left", ncol=1, handlelength=2.0, fontsize=6.5, frameon=False)
+    return save_figure(fig, name)
+
+
 # ============================================================
 # MCMC DIAGNOSTICS (chain traces, autocorrelation, corner)
 # ============================================================
@@ -1696,8 +1924,7 @@ def plot_mcmc_autocorrelation(
     Walker-averaged normalized autocorrelation of every parameter after burn-in.
 
     Each curve is labelled with its integrated autocorrelation time tau (emcee,
-    integrated_time with tol=0); a dotted line marks the thinning interval (labelled
-    'Thinning' on its right, below the zero line). Lags run to
+    integrated_time with tol=0). The thinning interval is not marked. Lags run to
     max(6 max tau, 2.5 thin), in steps of the original run (also for a ChainReplay with
     stride > 1). One group of parameters: a single-column panel. More: one panel per group,
     side by side at full text width, lettered (a), (b), ...
@@ -1709,7 +1936,7 @@ def plot_mcmc_autocorrelation(
     burn_in : int
         Steps discarded before the estimate.
     thin : int
-        Thinning interval used for model.samples [steps] (marked).
+        Thinning interval used for model.samples [steps]; sets only the lag range.
     transform : callable, optional
         Model -> displayed coordinates (see _chain_physical).
     groups : list of list of int, optional
@@ -1753,9 +1980,9 @@ def plot_mcmc_autocorrelation(
             return "0.2", "-."
         return _GROUP_COLORS[pos % 7], _GROUP_LS[pos % 7]
 
-    def _draw(ax, idx, thin_text=True):
+    def _draw(ax, idx):
         """
-        ACF curves of the parameters idx, with tau labels, zero line and thinning marker.
+        ACF curves of the parameters idx, with tau labels and zero line.
         """
         ax.axhline(0.0, color="0.45", lw=0.6)
         for pos, i in enumerate(idx):
@@ -1767,22 +1994,6 @@ def plot_mcmc_autocorrelation(
                 ls=ls,
                 lw=1.1,
                 label=rf"{param_label(i, unit=False)}: $\hat\tau = {tau[i]:.0f}$",
-            )
-        ax.axvline(thin, color="0.3", lw=0.7, ls=":")
-        if thin_text:
-            # Horizontal, right of the line, in the band below zero (ylim -0.2): the ACF
-            # decays from 1 and never reaches that band, and thin <= max_lag / 2.5 leaves
-            # room on the right.
-            ax.annotate(
-                "Thinning",
-                xy=(thin, -0.11),
-                xycoords="data",
-                xytext=(2.0, 0.0),
-                textcoords="offset points",
-                ha="left",
-                va="center",
-                fontsize=7,
-                color="0.3",
             )
         ax.set_xlim(0, max_lag)
         ax.set_ylim(-0.2, 1.02)
@@ -1811,7 +2022,7 @@ def plot_mcmc_autocorrelation(
     )
     fig.get_layout_engine().set(wspace=0.03)
     for g, (ax, idx) in enumerate(zip(axes, groups)):
-        _draw(ax, idx, thin_text=(g == 0))
+        _draw(ax, idx)
         ax.legend(
             loc="lower center",
             bbox_to_anchor=(0.5, 1.02),

@@ -75,8 +75,12 @@ Design (redone 2026-11-26 in the SPICE frame IAU_BENNU)
   along the pole) and noise seed 395: one example of the wrong-minimum outcome (5.1 % of the
   seed pairs in case1_seed_mc.py), picked among the seeds whose linearized cost profile along h0
   has two minima about 2.5 apart, so that the batch stops in the far one.
-- Batch: full rank (rank_cutoff=False), Gauss-Newton with step halving (the BatchLSQ default,
-  as in Cases 2 and 3), on the full arc: it converges without the growing arcs of Cases 2 and 3.
+- Batch: the MONTE filter iteration with step halving (BatchLSQ.gn_with_stm, as in Cases 2 and
+  3), on the full arc: it converges without the growing arcs of Cases 2 and 3. The plain MONTE
+  iteration (full corrections) converges too, in 9 iterations, but to the best-fit minimum
+  (h0 = -6.2 m, cost 34.30): the first full correction from the reference (~80 m off along the
+  pole, a priori sigma 250 m) raises the MAP cost (6.5e7 to 9.6e7), and the halved one leads
+  the batch into the shallow minimum (STAGE1_MONTE_CHECK, fig_batch_convergence).
   With C21 = S21 = 0 the degree-2 field is symmetric about the equator; the cost
   along h0 is a valley with the best fit at h0 = -6.2 m (cost 34.30) and a shallow minimum at
   h0 = +25.7 m, where the batch lands (cost 36.80, 2.50 above; the linearized profile puts it
@@ -925,11 +929,15 @@ if __name__ == "__main__":
     BANK_DS = 0.5
 
     # Stage-1 batch solver: "srif" (square-root information filter, Householder) or "ud"
-    # (Bierman U-D, one scalar measurement at a time), both full rank here (rank_cutoff=False):
-    # Gauss-Newton with step halving from the reference converges to the shallow local
-    # minimum at h0 = +25.7 m (cost 36.80; the best fit is at h0 = -6.2 m, cost 34.30).
-    # "ud" adds "_ud" to the results folder.
+    # (Bierman U-D, one scalar measurement at a time): the MONTE filter iteration with step
+    # halving from the reference converges to the shallow local minimum at h0 = +25.7 m (cost
+    # 36.80; the best fit is at h0 = -6.2 m, cost 34.30). "ud" adds "_ud" to the results folder.
     BATCH_SOLVER = "srif"
+    STAGE1_TOL = 1e-3  # converged when every correction is below this many of its sigmas (as MONTE)
+    # Also run the plain MONTE iteration (full corrections) from the reference: it converges to
+    # the best-fit minimum instead (last panel of fig_batch_convergence; ~6 min, the batch ~6)
+    STAGE1_MONTE_CHECK = True
+    STAGE1_MONTE_ITERS = 15
 
     # Truth gravity params: unnormalized degree-2 field of get_CS_unnormalized.bennu_10_10
     # (OSIRIS-REx radio science, R_ref = 0.290 km, C20 = -J2 N20 < 0: oblate)
@@ -1309,12 +1317,11 @@ if __name__ == "__main__":
         x0_ref=x0_ref,
         priors=priors,  # match update_idx length
         max_iter=30,
-        tol=1e-8,
+        tol=STAGE1_TOL,
         **ivp,
         verbose=True,
         solver=BATCH_SOLVER,
-        rank_cutoff=False,  # full rank, see BATCH_SOLVER
-        halving=True,  # step halving (the default), as in Case 2
+        halving=True,  # step halving (the default), as in Cases 2 and 3
     )
     dt_batch = time.perf_counter() - t_batch
     print(f"[Timing] batch (Stage 1) wall time {dt_batch:.1f} s")
@@ -1322,6 +1329,34 @@ if __name__ == "__main__":
     print("\n[Stage 1] Covariance diagonal (stdev):")
     print(np.sqrt(np.diag(cov1)))
     print("[Stage 1] delta_hat1:\n", delta_hat1)
+
+    # Pre-fit residuals of the a priori x0_ref (those of the first iteration, full arc)
+    try:
+        MCMCPlots.plot_batch_prefit(tau, batch.history[0]["r"], vis_mask)
+    except Exception as err:
+        print(f"[Figure] batch pre-fit residuals skipped: {type(err).__name__}: {err}")
+    # The plain MONTE iteration from the a priori x0_ref (full corrections, no halving), for the
+    # last panel of fig_batch_convergence
+    batch_hist = batch.history
+    monte_checks = []
+    if STAGE1_MONTE_CHECK:
+        print("\n[Stage 1] plain MONTE iteration (full corrections) from the a priori:")
+        x_plain, _, _ = batch.gn_with_stm(
+            x0_ref=x0_ref, priors=priors, max_iter=STAGE1_MONTE_ITERS, tol=STAGE1_TOL, **ivp, verbose=False,
+            solver=BATCH_SOLVER, halving=False,
+        )
+        monte_checks.append(("From the A Priori", batch.history))
+        print(
+            "[Stage 1]   MAP cost per iteration: "
+            + ", ".join(f"{rec['cost']:.4g}" for rec in batch.history)
+            + f" -> {'converged' if batch.converged else 'not converged (' + batch.history[-1]['status'] + ')'}; "
+            f"plain - batch [batch sigma]: {np.round((x_plain - x0_ref1) / np.sqrt(np.diag(cov1)), 2)}"
+        )
+    # Batch iterations: pre-fit RMS, halvings and largest correction, and the plain MONTE iteration
+    try:
+        MCMCPlots.plot_batch_convergence(batch_hist, checks=monte_checks or None, tol=STAGE1_TOL)
+    except Exception as err:
+        print(f"[Figure] batch convergence skipped: {type(err).__name__}: {err}")
 
     # Display units: rescale each parameter by a power of ten so its batch sigma reads well
     disp_scale, disp_unit = MCMCPlots.auto_param_scales(

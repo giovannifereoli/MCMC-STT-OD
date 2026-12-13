@@ -24,12 +24,13 @@ One realization
    and visibility, RA/Dec noise from the noise seed (as generate_opnav_measurements_from_sc).
 2. Reference: truth - dev, dev ~ N(0, (20 % |r|, 20 % |v|, 1 % GM, 1 % |Cnm|)^2) from the
    reference seed (as case1_bennu_particle.py); prior N(reference, prior_sigma^2) as Case 1.
-3. Batch: BatchLSQ.gn_with_stm unchanged with the Case 1 settings (SRIF, full rank, step
-   halving, max_iter 30, tol 1e-8). Only its propagator is replaced: the exact degree-2
-   dynamics of case1_comparison.py (Degree2Dynamics) with a central-difference STM (step 1e-4
-   prior sigmas) from one stacked DOP853 solve (rtol 1e-11, atol 1e-14) of the nominal and
-   the 24 perturbed trajectories; the angles need only the position rows. This reproduces the
-   saved Case 1 batch exactly (--validate) in 0.1 s instead of ~17 min.
+3. Batch: BatchLSQ.gn_with_stm unchanged with the Case 1 settings (SRIF, MONTE iteration with
+   step halving, max_iter 30, tol 1e-3 sigma; the saved run 261127000315 had the batch of
+   before 2026-12-12: stop at a raw step norm of 1e-8). Only its propagator is replaced: the
+   exact degree-2 dynamics of case1_comparison.py (Degree2Dynamics) with a central-difference
+   STM (step 1e-4 prior sigmas) from one stacked DOP853 solve (rtol 1e-11, atol 1e-14) of the
+   nominal and the 24 perturbed trajectories; the angles need only the position rows. This
+   reproduces the saved Case 1 batch exactly (--validate) in 0.1 s instead of ~17 min.
 4. Continuation: the same Gauss-Newton restarted from the batch result for up to 300 more
    iterations (Gauss-Newton keeps no state but the iterate), to see where a batch that stopped
    at 30 iterations was heading.
@@ -297,9 +298,8 @@ class Problem:
         """
         x_init = self.x_ref if x_init is None else x_init
         pri = [norm(loc=(self.x_ref - x_init)[i], scale=self.S.psig[i]) for i in range(12)]
-        x1, _, P1 = self.b.gn_with_stm(x0_ref=x_init, priors=pri, max_iter=max_iter, tol=1e-8,
-                                       verbose=False, solver="srif", rank_cutoff=False,
-                                       halving=True, **KW)
+        x1, _, P1 = self.b.gn_with_stm(x0_ref=x_init, priors=pri, max_iter=max_iter, tol=1e-3,
+                                       verbose=False, solver="srif", halving=True, **KW)
         return x1, P1
 
     def lin(self, x):

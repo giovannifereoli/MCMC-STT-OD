@@ -185,7 +185,7 @@ sys.path.insert(0, str(ROOT))
 
 from STTPropagationND import STTPropagatorND
 from MCMC import MCMCModel
-from BatchLSQ import BatchLSQ
+from extra.BatchLSQ_legacy import BatchLSQ  # rank_cutoff (removed from the library 2026-12-12)
 from get_CS_unnormalized import bennu_10_10, bennu_spin_spice
 
 # Journal figures (Okabe-Ito colors, LaTeX text, one vector PDF per figure) live in MCMCPlots.py;

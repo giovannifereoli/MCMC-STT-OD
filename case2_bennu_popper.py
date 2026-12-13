@@ -90,9 +90,12 @@ Sampling (as scenario_ISL_SH2.py)
 Pipeline
   1) SPICE: OREx states at the epochs; truth popper orbit, noisy Doppler on the visible epochs.
   2) A priori x0_ref: r0, v0 = truth - prior draw; GM, degree 2 as in Priors.
-  3) Stage 1: batch SRIF (BatchLSQ, STMs; BATCH_SOLVER = "ud": Bierman U-D) on growing arcs,
-     Gauss-Newton iterations with step halving on the exact MAP cost: x0_ref1 = exact MAP of
-     the full arc, cov1 = SRIF covariance.
+  3) Stage 1: batch SRIF (BatchLSQ, STMs; BATCH_SOLVER = "ud": Bierman U-D), the MONTE filter
+     iteration with step halving on the exact MAP cost, on growing arcs: x0_ref1 = exact MAP
+     of the full arc, cov1 = SRIF covariance. The plain MONTE iteration (full corrections, full
+     arc) does not converge here, from the a priori nor from the truth: the a priori is very
+     wide and far off (see Stage 1 in the main; fig_batch_convergence). Figures of the
+     iterations: fig_batch_prefit (pre-fit residuals of the a priori), fig_batch_convergence.
   4) Stage 2: STMs (STT_ORDER = 1) or STTs about x0_ref1; data chi2 along g_delta (exact /
      plain STT / chart STT).
   5) MCMC in chart coordinates; chain saved to chain.npz (LOAD_CHAIN replots a saved run).
@@ -316,7 +319,12 @@ if __name__ == "__main__":
     ivp = dict(method="DOP853", rtol=1e-11, atol=1e-14)
     STAGE1_ARCS_H = [2.0, 4.0, 8.0, 16.0, ARC_HOURS]  # batch continuation (see Stage 1)
     STAGE1_ITERS = 40  # max SRIF iterations per arc
-    STAGE1_TOL = 1e-6  # stop when the step is shorter (norm in km, km/s, ...; 1 mm)
+    STAGE1_TOL = 1e-3  # converged when every correction is below this many of its sigmas (as MONTE)
+    # Also run the plain MONTE iteration (full corrections, no arcs) on the full arc, from the a
+    # priori and from the truth, at most STAGE1_MONTE_ITERS iterations: it does not converge
+    # (last panel of fig_batch_convergence; a few seconds)
+    STAGE1_MONTE_CHECK = True
+    STAGE1_MONTE_ITERS = 15
 
     # MCMC settings (the same in all the paper cases): walkers start from N(MAP, batch
     # covariance) (whitened by the batch covariance in theta, spread 1); at least n_samples
@@ -672,14 +680,23 @@ if __name__ == "__main__":
     # --------------------------
     # Stage 1: batch SRIF (STMs) on growing arcs
     # --------------------------
-    # From the a priori state (~100 m and ~2 cm/s off on a 0.4 km, 9 cm/s orbit) Gauss-Newton
-    # on the full arc does not converge (full steps diverge; with step halving it stalls at a
-    # MAP cost ~1e8): each arc of STAGE1_ARCS_H starts from the solution of the previous one,
-    # with the priors kept centered on x0_ref. The step is the SRIF one (Cartesian), halved until
-    # it lowers the exact MAP cost (BatchLSQ.gn_with_stm); full steps diverge already on the 2 h
-    # arc.
+    # The MONTE filter iteration (BatchLSQ.gn_with_stm: nominal = a priori, a priori fixed, SRIF
+    # correction, stop at max |correction| / sigma < STAGE1_TOL, last pass for the covariance)
+    # with two additions. The plain iteration does not converge here: the a priori is very wide
+    # and far off (100 m and 2 cm/s per axis on a 0.4 km, 9 cm/s orbit; x0_ref is ~130 m and
+    # ~5 cm/s from the truth), so the full corrections leave the region where the linearization
+    # holds and diverge, from the a priori and from the planned release state alike. The wide
+    # prior also leaves lambda22 loose, so the best fit lies on the curved C22-S22 crescent, ~2
+    # sigma from the truth: even started at the truth the first full correction leaves the
+    # valley (2a: MAP cost 104 -> 9e5). Hence (1) step halving: the correction is halved until it
+    # lowers the exact MAP cost (on the full arc, halved corrections alone stall: 2a MAP cost
+    # ~5e7), and (2) growing arcs: each arc of STAGE1_ARCS_H starts from the solution of the
+    # previous one, with the priors kept centred on x0_ref (full corrections on growing arcs fail
+    # at 21 h, even in 15 min increments). STAGE1_MONTE_CHECK reruns the plain iteration for
+    # fig_batch_convergence.
     print(f"\n[Stage 1] Batch {BATCH_SOLVER.upper()} (first-order STMs, Gauss-Newton iterations) on growing arcs...")
     x0_ref1 = x0_ref.copy()
+    batch_hist = []  # BatchLSQ.history of each arc (batch convergence figure)
     t_batch = time.perf_counter()
     for T_arc in STAGE1_ARCS_H:
         k = int(np.searchsorted(tau, T_arc * 3600.0 + 1e-6))
@@ -705,6 +722,7 @@ if __name__ == "__main__":
             verbose=True,
             solver=BATCH_SOLVER,
         )
+        batch_hist.append(batch.history)
         print(f"[Stage 1] exact MAP cost on the arc: {exact_map_cost_many(x0_ref1, k)[0]:.6f}")
 
     dt_batch = time.perf_counter() - t_batch
@@ -714,6 +732,51 @@ if __name__ == "__main__":
     print("\n[Stage 1] batch sigma:", sd1)
     print("[Stage 1] batch / prior sigma:", np.round(sd1 / prior_sigma, 4))
     print("[Stage 1] (truth - batch) / batch sigma:", np.round((x0_true - x0_ref1) / sd1, 2))
+    # Pre-fit residuals of the a priori on the full arc (the last batch)
+    _figure(
+        "batch pre-fit residuals",
+        lambda: MCMCPlots.plot_batch_prefit(
+            tau,
+            batch.residuals(x0_ref, rtol=ivp["rtol"], atol=ivp["atol"], method=ivp["method"]),
+            vis_mask,
+            components=[0, 1] if USE_RANGE else [1],
+        ),
+    )
+    # The plain MONTE iteration on the full arc (no halving, no growing arcs), from the a priori
+    # and from the truth, for the last panel of fig_batch_convergence
+    monte_checks = []
+    if STAGE1_MONTE_CHECK:
+        for label, x_start in (("From the A Priori", x0_ref), ("From the Truth", x0_true)):
+            print(f"\n[Stage 1] plain MONTE iteration on the full arc, {label.lower()}:")
+            batch.gn_with_stm(
+                x0_ref=x_start,
+                priors=[norm(loc=m, scale=s) for m, s in zip(x0_ref - x_start, prior_sigma)],
+                max_iter=STAGE1_MONTE_ITERS,
+                tol=STAGE1_TOL,
+                rtol=ivp["rtol"],
+                atol=ivp["atol"],
+                method=ivp["method"],
+                verbose=False,
+                solver=BATCH_SOLVER,
+                halving=False,
+            )
+            monte_checks.append((label, batch.history))
+            print(
+                "[Stage 1]   MAP cost per iteration: "
+                + ", ".join(f"{rec['cost']:.3g}" for rec in batch.history)
+                + f" -> {'converged' if batch.converged else 'not converged (' + batch.history[-1]['status'] + ')'}"
+            )
+    # Batch iterations: pre-fit RMS, halvings and largest correction of every arc, and the plain
+    # MONTE iteration
+    _figure(
+        "batch convergence",
+        lambda: MCMCPlots.plot_batch_convergence(
+            batch_hist,
+            arc_hours=[tau[int(np.searchsorted(tau, T * 3600.0 + 1e-6)) - 1] / 3600.0 for T in STAGE1_ARCS_H],
+            checks=monte_checks or None,
+            tol=STAGE1_TOL,
+        ),
+    )
 
     # Display units: a power of ten per parameter so that its batch sigma reads well
     disp_scale, disp_unit = MCMCPlots.auto_param_scales(PARAM_BASE_SCALE, PARAM_BASE_UNIT, sd1)

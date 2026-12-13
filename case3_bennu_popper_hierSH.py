@@ -25,9 +25,9 @@ Case 2a (same data). Only the degree-2 prior differs:
   = 3e-5 (covariance 100 times too small). The realized RMS deviation of the draw is 8.1
   sigma_fix. The seed has one requirement: the fixed-prior SRIF passes the chi2 test at 5 %, so
   the conventional fit gives no warning (seed 33: chi2_red 1.21, p 0.09). The hierarchical
-  posterior plays no part in the choice and is reported as it comes out: up to 2.5 sigma off
-  (vR; S22 2.2), more than in 88 % of the case3_coverage.py realizations, which give the rates
-  over many draws instead of one.
+  posterior plays no part in the choice and is reported as it comes out: up to 2.4 sigma off
+  (vR; S22 2.1; 2.5 sigma in the linear-Gaussian model of case3_coverage.py, more than in 88 %
+  of its realizations, which give the rates over many draws instead of one).
   History: seed 33 was picked with the loose Case 2 priors of the runs before 2026-11-30
   (results in extra/), when the rule also asked for every hierarchical marginal within 2 sigma
   (seed 1, 8.3 sigma_fix, left GM 2.9 sigma off). With the mission priors that condition fails.
@@ -49,13 +49,22 @@ The hierarchical model
   scaled by (sigma_SH / sigma_fix)^2); GROUP_OF also takes several groups.
 - hyperprior s ~ N(ln sigma_fix, HYPER_SCALE^2), HYPER_SCALE = 1.5 (a factor 4.5 at 1 sigma):
   centred on the fixed scale, wide enough that the data, not the hyperprior, set sigma_SH.
-- Parametrization per coefficient (CENTRED = "auto", chosen from the VCE SRIF of Stage 2,
-  VCEResult.centring): a coefficient the data pin better than its prior (posterior sd below
-  sigma* / sqrt 2: C21, S21, C22, at 0.30, 0.28, 0.60) is sampled centred, q = C - C_lin; one
-  whose prior dominates (C20, S22, at 0.88, 0.81) is sampled non-centred, w = (C - C_ap) /
-  sigma_SH ~ N(0, 1), which removes Neal's funnel between C and sigma_SH in the
-  prior-dominated regime (Papaspiliopoulos et al. 2007). --valley has no VCE and uses the same
-  mask (CENTRED_VALLEY).
+- Parametrization: every coefficient is sampled centred, q = C - C_lin (CENTRED, one rule for
+  all five). The three settings tried on 2026-12-12 give the same posterior (means within 0.04
+  sd, sds within 5 %) and differ only in mixing:
+    all centred      tau_max  2763, 150000 steps, acceptance 0.25 (the paper run)
+    mixed ("auto")   tau_max  8422, 450000 steps, acceptance 0.12
+    all non-centred  tau_max 15731, 800000 steps, acceptance 0.08
+  The textbook rule (centred where the data dominate, non-centred where the prior does, which
+  removes Neal's funnel between C and sigma_SH; Papaspiliopoulos et al. 2007) is derived for
+  one-parameter-at-a-time samplers. The ensemble moves of emcee see the whole posterior: the
+  data tie the coefficients to the orbit state linearly in q, but through C = C_ap + sigma_SH w
+  in the non-centred w, which bends those ties wherever sigma_SH moves; the funnel of the
+  centred C20 and S22 stays mild because sigma_SH is well determined (sd of ln sigma 0.42).
+  CENTRED = "auto" chooses per coefficient from the VCE SRIF of Stage 2 (VCEResult.centring:
+  centred where the posterior sd is below sigma* / sqrt 2, here C21, S21, C22 at 0.30, 0.28,
+  0.60; C20, S22 at 0.88, 0.81 non-centred); with --valley (no VCE) it takes the same mask
+  (CENTRED_VALLEY).
 - r0, v0 (and GM) in the symmetry chart of Case 2 (SymmetryChart): the STM surrogate on the
   slice through x_lin, rotated back by delta. The SH coordinates are absolute (body frame); the
   chart's slice SH deviation is R(-delta) C - C_lin (HierCoordinates.theta).
@@ -80,9 +89,10 @@ Pipeline
   2) A priori: state as Case 2a, SH field = truth + draw (x0_ref[7:12]).
   3) Stage 1: fixed-prior SRIF, the hierarchical model at s = ln sigma_fix (prior
      N(x0_ref, diag(sig_fix^2)): the Case 2 priors on r0, v0, GM and sigma_fix on the five
-     coefficients), on growing arcs from the a priori, Gauss-Newton with step halving on the
-     exact MAP cost (as Case 2; Case 1 halves too, on its full arc) -> x_fix, cov_fix; data chi2
-     and (truth - x_fix) / sigma.
+     coefficients), the MONTE filter iteration with step halving on the exact MAP cost, on
+     growing arcs from the a priori (as Case 2; Case 1 halves too, on its full arc; the plain
+     MONTE iteration diverges here, fig_batch_convergence) -> x_fix, cov_fix; data chi2 and
+     (truth - x_fix) / sigma.
   4) (not in --valley) Stage 2, from SRIFs only: the prior scale s* by variance component
      estimation (Koch & Kusche 2002; Hierarchical.py through BatchLSQ.gn_with_vce). The fixed-prior SRIF is iteration 0; each next SRIF (as
      Stage 1, prior sd exp(s) on the five coefficients, warm started from the last one) has
@@ -236,15 +246,23 @@ if __name__ == "__main__":
     # Hierarchical SH prior
     GROUP_OF = np.zeros(5, dtype=int)  # one prior scale for C20, C21, S21, C22, S22
     HYPER_SCALE = 1.5  # sd of ln sigma_SH
-    CENTRED = "auto"  # per coefficient: "auto" = from the VCE SRIF (VCEResult.centring), or a mask
-    CENTRED_VALLEY = np.array([False, True, True, True, False])  # --valley (no VCE): the mask "auto" gives
+    # Sampling coordinate per coefficient: all centred, q = C - C_lin (one rule for every
+    # coefficient; same posterior as the mixed and all non-centred settings, tau_max 2763 vs
+    # 8422 and 15731 steps). "auto" = from the VCE SRIF (VCEResult.centring; C21, S21, C22
+    # centred, the run of 2026-12-02), or any mask (np.zeros(5, dtype=bool): all non-centred)
+    CENTRED = np.ones(5, dtype=bool)
+    CENTRED_VALLEY = np.array([False, True, True, True, False])  # "auto" with --valley (no VCE): the mask "auto" gives
     STAGE2_VCE_ITERS = 30  # Stage 2 (variance component estimation): at most this many SRIFs
     STAGE2_VCE_TOL = 1e-3  # stop when no ln sigma changes by more than this
 
     ivp = dict(method="DOP853", rtol=1e-11, atol=1e-14)
     STAGE1_ARCS_H = [2.0, 4.0, 8.0, 16.0, ARC_HOURS]
     STAGE1_ITERS = 40
-    STAGE1_TOL = 1e-6
+    STAGE1_TOL = 1e-3  # converged when every correction is below this many of its sigmas (as MONTE)
+    # Also run the plain MONTE iteration (full corrections, no arcs) of the fixed-prior SRIF on
+    # the full arc, from the a priori and from the truth (fig_batch_convergence; a few seconds)
+    STAGE1_MONTE_CHECK = True
+    STAGE1_MONTE_ITERS = 15
 
     # MCMC (as all the paper cases)
     n_walkers = 128
@@ -492,16 +510,22 @@ if __name__ == "__main__":
     # Stage 1: fixed-prior SRIF on growing arcs (the conventional answer: the hierarchical model
     # at s = ln sigma_fix, prior N(x0_ref, diag(sig_fix^2)))
     # --------------------------
+    # As Case 2: the MONTE filter iteration (BatchLSQ.gn_with_stm) with step halving, on growing
+    # arcs. The plain MONTE iteration (full corrections, full arc) diverges from the a priori
+    # (r0, v0 very wide and far off, as Case 2a) and from the truth (STAGE1_MONTE_CHECK,
+    # fig_batch_convergence).
     print(
         f"\n[Stage 1] Fixed-prior {BATCH_SOLVER.upper()} (SH prior sd {sigma0_g[0]:.1e} about the a priori) "
         "on growing arcs..."
     )
     x_fix = x0_ref.copy()
+    batch_hist = []  # BatchLSQ.history of each arc (batch convergence figure)
     t_batch = time.perf_counter()
     for T_arc in STAGE1_ARCS_H:
         k = int(np.searchsorted(tau, T_arc * 3600.0 + 1e-6))
         print(f"\n[Stage 1] arc 0-{tau[k - 1] / 3600:.1f} h ({int(vis_mask[:k].sum())} visible)")
-        x_fix, _, cov_fix = make_batch(k).gn_with_stm(
+        batch = make_batch(k)
+        x_fix, _, cov_fix = batch.gn_with_stm(
             x0_ref=x_fix,
             priors=[norm(loc=m, scale=s) for m, s in zip(x0_ref - x_fix, sig_fix)],
             max_iter=STAGE1_ITERS,
@@ -512,6 +536,7 @@ if __name__ == "__main__":
             verbose=True,
             solver=BATCH_SOLVER,
         )
+        batch_hist.append(batch.history)
         print(f"[Stage 1] exact MAP cost on the arc: {exact_map_cost_many(x_fix, k)[0]:.6f}")
     dt_batch = time.perf_counter() - t_batch
     sd_fix = np.sqrt(np.diag(cov_fix))
@@ -524,6 +549,51 @@ if __name__ == "__main__":
     )
     print("[Stage 1] SRIF sigma:", sd_fix)
     print("[Stage 1] (truth - SRIF) / SRIF sigma:", np.round((x0_true - x_fix) / sd_fix, 1))
+    # Pre-fit residuals of the a priori on the full arc (the last batch)
+    _figure(
+        "batch pre-fit residuals",
+        lambda: MCMCPlots.plot_batch_prefit(
+            tau,
+            batch.residuals(x0_ref, rtol=ivp["rtol"], atol=ivp["atol"], method=ivp["method"]),
+            vis_mask,
+            components=[0, 1] if USE_RANGE else [1],
+        ),
+    )
+    # The plain MONTE iteration of the fixed-prior SRIF on the full arc (no halving, no growing
+    # arcs), from the a priori and from the truth (last panel of fig_batch_convergence)
+    monte_checks = []
+    if STAGE1_MONTE_CHECK:
+        for label, x_start in (("From the A Priori", x0_ref), ("From the Truth", x0_true)):
+            print(f"\n[Stage 1] plain MONTE iteration on the full arc, {label.lower()}:")
+            batch.gn_with_stm(
+                x0_ref=x_start,
+                priors=[norm(loc=m, scale=s) for m, s in zip(x0_ref - x_start, sig_fix)],
+                max_iter=STAGE1_MONTE_ITERS,
+                tol=STAGE1_TOL,
+                rtol=ivp["rtol"],
+                atol=ivp["atol"],
+                method=ivp["method"],
+                verbose=False,
+                solver=BATCH_SOLVER,
+                halving=False,
+            )
+            monte_checks.append((label, batch.history))
+            print(
+                "[Stage 1]   MAP cost per iteration: "
+                + ", ".join(f"{rec['cost']:.3g}" for rec in batch.history)
+                + f" -> {'converged' if batch.converged else 'not converged (' + batch.history[-1]['status'] + ')'}"
+            )
+    # Batch iterations of the fixed-prior SRIF: pre-fit RMS, halvings and largest correction of
+    # every arc, and the plain MONTE iteration
+    _figure(
+        "batch convergence",
+        lambda: MCMCPlots.plot_batch_convergence(
+            batch_hist,
+            arc_hours=[tau[int(np.searchsorted(tau, T * 3600.0 + 1e-6)) - 1] / 3600.0 for T in STAGE1_ARCS_H],
+            checks=monte_checks or None,
+            tol=STAGE1_TOL,
+        ),
+    )
 
     nd = 12 + n_groups
     if USE_VALLEY_MAP:
@@ -587,14 +657,14 @@ if __name__ == "__main__":
 
         # Walker start: d* = [0 (x_lin), s*], cov_d = [[cov_lin + M Sigma_s M^T, M Sigma_s], [., Sigma_s]]
         cov_d = vce.start_covariance()
+        post_sd = np.sqrt(np.diag(cov_lin)[7:]) / hp.sd(s_star)
         if isinstance(CENTRED, str):  # "auto"
-            post_sd = np.sqrt(np.diag(cov_lin)[7:]) / hp.sd(s_star)
             CENTRED = vce.centring()
-            print(
-                "[Stage 2] posterior sd / sigma* "
-                + ", ".join(f"{SH_NAMES[j]} {post_sd[j]:.2f}" for j in range(5))
-                + f" -> centred (< 1/sqrt 2): {[SH_NAMES[j] for j in np.flatnonzero(CENTRED)]}"
-            )
+        print(
+            "[Stage 2] posterior sd / sigma* "
+            + ", ".join(f"{SH_NAMES[j]} {post_sd[j]:.2f}" for j in range(5))
+            + f"; centred: {[SH_NAMES[j] for j in np.flatnonzero(CENTRED)] or 'none'}"
+        )
 
     if not USE_VALLEY_MAP:
         # --------------------------

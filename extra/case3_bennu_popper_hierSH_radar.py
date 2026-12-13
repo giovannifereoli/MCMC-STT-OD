@@ -97,7 +97,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import MCMCPlots
-from BatchLSQ import BatchLSQ
+from extra.BatchLSQ_legacy import BatchLSQ  # make_chart (removed from the library 2026-12-12)
 from case2_bennu_popper import curvature_metric, load_orex_kernels, spice_states
 from extra.scenario_ISL_SH2 import (
     Degree2Gravity,

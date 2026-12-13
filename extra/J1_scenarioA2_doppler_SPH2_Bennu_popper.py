@@ -60,7 +60,7 @@ from scipy.stats import norm
 from STTPropagationND import STTPropagatorND
 from MCMC import MCMCModel
 from get_CS_unnormalized import bennu_10_10
-from BatchLSQ import BatchLSQ
+from extra.BatchLSQ_legacy import BatchLSQ  # rank_cutoff (removed from the library 2026-12-12)
 
 # Journal figures (Okabe-Ito colors, LaTeX text, one vector PDF per figure) live in MCMCPlots.py;
 # MCMCPlots.configure() in the main applies the journal style.
